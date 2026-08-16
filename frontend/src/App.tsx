@@ -7,6 +7,21 @@ import Expenses from './pages/Expenses'
 import Income from './pages/Income'
 import TaxAdvisor from './pages/TaxAdvisor'
 import Reports from './pages/Reports'
+import ITRFiling from './pages/ITRFiling'
+import GSTReturns from './pages/GSTReturns'
+import TDSReturns from './pages/TDSReturns'
+import ComplianceCalendar from './pages/ComplianceCalendar'
+import GSTR2AReconciliation from './pages/GSTR2AReconciliation'
+import EInvoicing from './pages/EInvoicing'
+import EWayBills from './pages/EWayBills'
+import DocumentAttachments from './pages/DocumentAttachments'
+import EntityManagement from './pages/EntityManagement'
+import BankReconciliation from './pages/BankReconciliation'
+import AuditTrail from './pages/AuditTrail'
+import ITCReversal from './pages/ITCReversal'
+import RefundTracking from './pages/RefundTracking'
+import LUTBond from './pages/LUTBond'
+import ImportExport from './pages/ImportExport'
 import Layout from './components/layout'
 import LoadingScreen from './components/LoadingScreen'
 
@@ -62,6 +77,22 @@ function App() {
             <Route path="/income" element={<Income />} />
             <Route path="/tax-advisor" element={<TaxAdvisor />} />
             <Route path="/reports" element={<Reports />} />
+            {/* Compliance Routes */}
+            <Route path="/compliance/calendar" element={<ComplianceCalendar />} />
+            <Route path="/compliance/itr" element={<ITRFiling />} />
+            <Route path="/compliance/gst" element={<GSTReturns />} />
+            <Route path="/compliance/tds" element={<TDSReturns />} />
+            <Route path="/compliance/gstr2a" element={<GSTR2AReconciliation />} />
+            <Route path="/compliance/einvoice" element={<EInvoicing />} />
+            <Route path="/compliance/ewaybill" element={<EWayBills />} />
+            <Route path="/compliance/attachments" element={<DocumentAttachments />} />
+            <Route path="/compliance/entities" element={<EntityManagement />} />
+            <Route path="/compliance/bank" element={<BankReconciliation />} />
+            <Route path="/compliance/audit" element={<AuditTrail />} />
+            <Route path="/compliance/itc-reversal" element={<ITCReversal />} />
+            <Route path="/compliance/refund" element={<RefundTracking />} />
+            <Route path="/compliance/lut-bond" element={<LUTBond />} />
+            <Route path="/compliance/import-export" element={<ImportExport />} />
           </Routes>
         </Layout>
       </div>

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi import FastAPI, APIRouter, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import os
@@ -8,19 +8,27 @@ import aiosqlite
 from pathlib import Path
 from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 import uuid
 from enum import Enum
 import json
 import sys
+import base64
+import hashlib
+import random
+import csv
+import io
+import re
 
-# Get the directory where the executable or script is located
-if getattr(sys, 'frozen', False):
-    # Running as compiled executable
-    BASE_DIR = Path(sys.executable).parent
-else:
-    # Running as script
-    BASE_DIR = Path(__file__).parent
+# Import configuration
+from backend.config import BASE_DIR, DB_PATH
+
+# Import new services
+from backend.services import (
+    validation_engine,
+    filing_engine,
+    filing_scheduler
+)
 
 # Database path
 DB_PATH = BASE_DIR / "gst_data.db"
@@ -132,6 +140,790 @@ class TaxAdviceResponse(BaseModel):
     advice: str
     session_id: str
 
+
+# ==========================================
+# COMPLIANCE MODELS
+# ==========================================
+
+class ITRFormType(str, Enum):
+    ITR_1 = "ITR-1"  # Salary/Pension
+    ITR_2 = "ITR-2"  # Capital gains, multiple houses
+    ITR_3 = "ITR-3"  # Business/Profession
+    ITR_4 = "ITR-4"  # Presumptive taxation (freelancers)
+
+
+class TaxRegime(str, Enum):
+    OLD = "old"
+    NEW = "new"
+
+
+class ITRFilingRequest(BaseModel):
+    form_type: ITRFormType
+    financial_year: str  # e.g., "2024-25"
+    assessment_year: str  # e.g., "2025-26"
+    regime: TaxRegime = TaxRegime.NEW
+    # Personal info
+    pan: str
+    aadhaar: Optional[str] = None
+    name: str
+    dob: date
+    mobile: str
+    email: str
+    address: str
+    city: str
+    state: str
+    pincode: str
+    # Bank details
+    bank_accounts: List[Dict[str, str]] = []
+
+
+class ITROldRegimeCalculation(BaseModel):
+    gross_total_income: float = 0.0
+    # Deductions under Chapter VI-A
+    sec_80c: float = 0.0  # Max 1.5L
+    sec_80ccc: float = 0.0  # Pension fund
+    sec_80ccd: float = 0.0  # NPS
+    sec_80d: float = 0.0  # Health insurance
+    sec_80dd: float = 0.0  # Disabled dependent
+    sec_80e: float = 0.0  # Education loan
+    sec_80g: float = 0.0  # Donations
+    sec_80tta: float = 0.0  # Savings interest
+    sec_80ttb: float = 0.0  # Senior citizen interest
+    total_deductions: float = 0.0
+    net_taxable_income: float = 0.0
+    tax_payable: float = 0.0
+    rebate_87a: float = 0.0
+    tax_after_rebate: float = 0.0
+    surcharge: float = 0.0
+    cess: float = 0.0
+    total_tax_liability: float = 0.0
+    advance_tax_paid: float = 0.0
+    tds_tcs: float = 0.0
+    self_assessment_tax: float = 0.0
+    refund_or_payable: float = 0.0
+
+
+class ITRNewRegimeCalculation(BaseModel):
+    gross_total_income: float = 0.0
+    # Standard deduction (75k for salary)
+    standard_deduction: float = 75000.0
+    # Limited deductions
+    sec_80ccd_2: float = 0.0  # Employer NPS
+    sec_80cch: float = 0.0  # Agniveer
+    total_deductions: float = 0.0
+    net_taxable_income: float = 0.0
+    tax_payable: float = 0.0
+    rebate_87a: float = 0.0
+    tax_after_rebate: float = 0.0
+    surcharge: float = 0.0
+    cess: float = 0.0
+    total_tax_liability: float = 0.0
+    advance_tax_paid: float = 0.0
+    tds_tcs: float = 0.0
+    self_assessment_tax: float = 0.0
+    refund_or_payable: float = 0.0
+
+
+class ITRCalculationResponse(BaseModel):
+    regime: TaxRegime
+    form_type: ITRFormType
+    old_regime: Optional[ITROldRegimeCalculation] = None
+    new_regime: Optional[ITRNewRegimeCalculation] = None
+    recommended_regime: TaxRegime
+    tax_savings: float = 0.0
+    json_data: Dict[str, Any] = {}
+
+
+# GST Return Models
+class GSTR1Item(BaseModel):
+    gstin: str
+    trade_name: str
+    invoice_number: str
+    invoice_date: date
+    invoice_value: float
+    place_of_supply: str
+    reverse_charge: bool = False
+    invoice_type: str  # B2B, B2C, EXP
+    rate: float
+    taxable_value: float
+    cgst: float = 0.0
+    sgst: float = 0.0
+    igst: float = 0.0
+    cess: float = 0.0
+
+
+class GSTR1Request(BaseModel):
+    gstin: str
+    fp: str  # Financial period (e.g., "012025")
+    financial_year: str
+    items: List[GSTR1Item] = []
+
+
+class GSTR3BRequest(BaseModel):
+    gstin: str
+    fp: str
+    financial_year: str
+    # 3.1 Outward supplies
+    taxable_outward: float = 0.0
+    zero_rated_outward: float = 0.0
+    exempt_outward: float = 0.0
+    total_outward: float = 0.0
+    # 3.2 Inward supplies
+    taxable_inward: float = 0.0
+    zero_rated_inward: float = 0.0
+    exempt_inward: float = 0.0
+    total_inward: float = 0.0
+    # 4. ITC
+    itc_available: float = 0.0
+    itc_reversed: float = 0.0
+    itc_net: float = 0.0
+    # 5. Tax liability
+    igst_liability: float = 0.0
+    cgst_liability: float = 0.0
+    sgst_liability: float = 0.0
+    cess_liability: float = 0.0
+    total_liability: float = 0.0
+    # 6. Payment
+    tax_paid_igst: float = 0.0
+    tax_paid_cgst: float = 0.0
+    tax_paid_sgst: float = 0.0
+    tax_paid_cess: float = 0.0
+
+
+class GSTR9Request(BaseModel):
+    gstin: str
+    financial_year: str
+    # Part II - Outward supplies
+    b2b_supplies: float = 0.0
+    b2c_supplies: float = 0.0
+    export_supplies: float = 0.0
+    exempt_supplies: float = 0.0
+    # Part III - Input tax credit
+    itc_on_inputs: float = 0.0
+    itc_on_capital_goods: float = 0.0
+    itc_on_input_services: float = 0.0
+    total_itc: float = 0.0
+    # Part IV - Tax paid
+    tax_paid_cash: float = 0.0
+    tax_paid_itc: float = 0.0
+
+
+# TDS Models
+class TDSSection(str, Enum):
+    SEC_192 = "192"  # Salary
+    SEC_194A = "194A"  # Interest
+    SEC_194C = "194C"  # Contractor
+    SEC_194H = "194H"  # Commission
+    SEC_194I = "194I"  # Rent
+    SEC_194J = "194J"  # Professional fees
+    SEC_194K = "194K"  # Mutual fund
+    SEC_194LA = "194LA"  # Immovable property
+    SEC_194Q = "194Q"  # Purchase of goods
+    SEC_194R = "194R"  # Benefits/perquisites
+    SEC_194S = "194S"  # Virtual digital assets
+
+
+class TDSPayment(BaseModel):
+    section: TDSSection
+    deductee_pan: str
+    deductee_name: str
+    amount_paid: float
+    tax_deducted: float
+    date_of_payment: date
+    date_of_deduction: date
+    certificate_number: Optional[str] = None
+
+
+class TDSReturnRequest(BaseModel):
+    tan: str
+    financial_year: str
+    quarter: int  # 1, 2, 3, 4
+    form_type: str  # 24Q, 26Q, 27Q
+    payments: List[TDSPayment] = []
+
+
+# Compliance Calendar
+class ComplianceEventType(str, Enum):
+    GSTR1 = "GSTR-1"
+    GSTR3B = "GSTR-3B"
+    GSTR9 = "GSTR-9"
+    GSTR9C = "GSTR-9C"
+    ITR_FILING = "ITR Filing"
+    ADVANCE_TAX = "Advance Tax"
+    TDS_RETURN = "TDS Return"
+    TDS_PAYMENT = "TDS Payment"
+    GST_PAYMENT = "GST Payment"
+    AUDIT = "Tax Audit"
+
+
+class ComplianceEvent(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    event_type: ComplianceEventType
+    title: str
+    description: str
+    due_date: date
+    financial_year: str
+    period: str  # e.g., "Jan 2025", "Q1 2024-25"
+    is_recurring: bool = False
+    recurrence_pattern: Optional[str] = None  # monthly, quarterly, annually
+    gstin: Optional[str] = None
+    tan: Optional[str] = None
+    pan: Optional[str] = None
+    completed: bool = False
+    completed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class ComplianceCalendarRequest(BaseModel):
+    financial_year: str
+    gstin: Optional[str] = None
+    tan: Optional[str] = None
+    pan: Optional[str] = None
+
+
+class ComplianceCalendarResponse(BaseModel):
+    events: List[ComplianceEvent]
+    upcoming: List[ComplianceEvent]
+    overdue: List[ComplianceEvent]
+
+
+# ==========================================
+# GSTR-2A/2B RECONCILIATION MODELS
+# ==========================================
+
+class GSTR2AInvoice(BaseModel):
+    """Invoice from supplier's GSTR-1 (auto-populated in GSTR-2A)"""
+    supplier_gstin: str
+    supplier_name: str
+    invoice_number: str
+    invoice_date: date
+    invoice_value: float
+    place_of_supply: str
+    reverse_charge: bool = False
+    invoice_type: str  # B2B, B2C, EXP, CDN
+    rate: float
+    taxable_value: float
+    cgst: float = 0.0
+    sgst: float = 0.0
+    igst: float = 0.0
+    cess: float = 0.0
+    pos: str  # Place of Supply
+    # Reconciliation fields
+    matched: bool = False
+    match_type: Optional[str] = None  # exact, fuzzy, manual
+    matched_purchase_id: Optional[str] = None
+    discrepancy_notes: Optional[str] = None
+
+
+class GSTR2AData(BaseModel):
+    """GSTR-2A data for a tax period"""
+    gstin: str
+    fp: str  # MMYYYY
+    financial_year: str
+    invoices: List[GSTR2AInvoice] = []
+    summary: Dict[str, Any] = {}
+
+
+class GSTR2BData(BaseModel):
+    """GSTR-2B data for a tax period (static, ITC eligibility)"""
+    gstin: str
+    fp: str
+    financial_year: str
+    invoices: List[GSTR2AInvoice] = []
+    itc_eligible: float = 0.0
+    itc_ineligible: float = 0.0
+    itc_reversal_required: float = 0.0
+    summary: Dict[str, Any] = {}
+
+
+class ReconciliationResult(BaseModel):
+    """Result of GSTR-2A/2B vs purchase register reconciliation"""
+    period: str
+    total_gstr2a_invoices: int = 0
+    total_purchase_invoices: int = 0
+    matched_count: int = 0
+    unmatched_gstr2a: int = 0
+    unmatched_purchase: int = 0
+    matched_value: float = 0.0
+    unmatched_gstr2a_value: float = 0.0
+    unmatched_purchase_value: float = 0.0
+    itc_available_gstr2b: float = 0.0
+    itc_claimed_purchase: float = 0.0
+    discrepancies: List[Dict[str, Any]] = []
+    matched_invoices: List[Dict[str, Any]] = []
+    unmatched_gstr2a_invoices: List[Dict[str, Any]] = []
+    unmatched_purchase_invoices: List[Dict[str, Any]] = []
+
+
+class GSTR2AUploadRequest(BaseModel):
+    """Upload GSTR-2A JSON from GST portal"""
+    gstin: str
+    fp: str
+    financial_year: str
+    json_data: Dict[str, Any]
+
+
+# ==========================================
+# E-INVOICING (IRN) MODELS
+# ==========================================
+
+class EInvoiceItem(BaseModel):
+    sl_no: int
+    prd_desc: str
+    is_servc: str  # Y/N
+    hsn_code: str
+    qty: float
+    unit: str
+    unit_price: float
+    tot_amt: float
+    discount: float = 0.0
+    pre_tax_val: float
+    tax_rate: float
+    igst_amt: float = 0.0
+    cgst_amt: float = 0.0
+    sgst_amt: float = 0.0
+    cess_amt: float = 0.0
+    state_cess_amt: float = 0.0
+    other_amt: float = 0.0
+    tot_item_val: float
+
+
+class EInvoiceDocument(BaseModel):
+    """E-Invoice (IRN) document structure per NIC schema"""
+    version: str = "1.1"
+    tran_type: str  # REG/SEZ/EXP
+    doc_type: str  # INV/CRN/DBN
+    doc_num: str
+    doc_date: str  # DD/MM/YYYY
+    reverse_charge: str = "N"
+    igst_on_intra_state: str = "N"
+    # Supplier
+    supp_gstin: str
+    supp_name: str
+    supp_addr1: str
+    supp_addr2: str = ""
+    supp_place: str
+    supp_state_code: str
+    supp_pincode: str
+    # Buyer
+    buyer_gstin: str = "URP"  # URP for unregistered
+    buyer_name: str
+    buyer_addr1: str
+    buyer_addr2: str = ""
+    buyer_place: str
+    buyer_state_code: str
+    buyer_pincode: str
+    # Dispatch/Ship from
+    dispatch_from_gstin: str = ""
+    dispatch_from_name: str = ""
+    dispatch_from_addr1: str = ""
+    dispatch_from_addr2: str = ""
+    dispatch_from_place: str = ""
+    dispatch_from_state_code: str = ""
+    dispatch_from_pincode: str = ""
+    # Ship to
+    ship_to_gstin: str = ""
+    ship_to_name: str = ""
+    ship_to_addr1: str = ""
+    ship_to_addr2: str = ""
+    ship_to_place: str = ""
+    ship_to_state_code: str = ""
+    ship_to_pincode: str = ""
+    # Items
+    item_list: List[EInvoiceItem] = []
+    # Totals
+    tot_inv_val: float
+    # Optional
+    ecm_ref_no: str = ""
+    ecm_supp_ref: str = ""
+    ecm_supp_date: str = ""
+
+
+class IRNGenerationRequest(BaseModel):
+    """Request to generate IRN via NIC API"""
+    gstin: str
+    invoice_data: EInvoiceDocument
+    api_credentials: Optional[Dict[str, str]] = None  # client_id, client_secret, username, password
+
+
+class IRNResponse(BaseModel):
+    """Response from IRN generation"""
+    irn: str
+    signed_invoice: str  # Base64 encoded signed JSON
+    signed_qr_code: str  # Base64 encoded QR code
+    ack_no: str
+    ack_date: str
+    status: str
+    errors: Optional[List[str]] = None
+
+
+class IRNRecord(BaseModel):
+    """Stored IRN record"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    irn: str
+    ack_no: str
+    ack_date: str
+    gstin: str
+    invoice_number: str
+    invoice_date: date
+    invoice_value: float
+    signed_invoice: str
+    signed_qr_code: str
+    status: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# E-WAY BILL MODELS
+# ==========================================
+
+class EWayBillItem(BaseModel):
+    sl_no: int
+    prd_desc: str
+    hsn_code: str
+    qty: float
+    unit: str
+    unit_price: float
+    tot_amt: float
+    tax_rate: float
+    igst_amt: float = 0.0
+    cgst_amt: float = 0.0
+    sgst_amt: float = 0.0
+    cess_amt: float = 0.0
+
+
+class EWayBillDocument(BaseModel):
+    """E-Way Bill document structure"""
+    version: str = "1.0"
+    # Basic
+    gen_type: str = "1"  # 1: Generate, 2: Generate & Print
+    doc_type: str = "INV"
+    doc_num: str
+    doc_date: str  # DD/MM/YYYY
+    # From
+    from_gstin: str
+    from_trd_name: str
+    from_addr1: str
+    from_addr2: str = ""
+    from_place: str
+    from_pincode: str
+    from_state_code: str
+    # To
+    to_gstin: str
+    to_trd_name: str
+    to_addr1: str
+    to_addr2: str = ""
+    to_place: str
+    to_pincode: str
+    to_state_code: str
+    # Transporter
+    trans_mode: str = "1"  # 1: Road, 2: Rail, 3: Air, 4: Ship
+    trans_id: str = ""  # Transporter ID or Vehicle No
+    trans_name: str = ""
+    trans_doc_no: str = ""
+    trans_doc_date: str = ""
+    distance: float
+    # Vehicle
+    vehicle_no: str
+    vehicle_type: str = "R"  # R: Regular, O: Over dimensional
+    # Items
+    item_list: List[EWayBillItem] = []
+    # Totals
+    tot_inv_val: float
+    cgst_val: float = 0.0
+    sgst_val: float = 0.0
+    igst_val: float = 0.0
+    cess_val: float = 0.0
+
+
+class EWayBillRequest(BaseModel):
+    """Request to generate E-Way Bill"""
+    gstin: str
+    ewaybill_data: EWayBillDocument
+    api_credentials: Optional[Dict[str, str]] = None
+
+
+class EWayBillResponse(BaseModel):
+    """Response from E-Way Bill generation"""
+    eway_bill_no: str
+    eway_bill_date: str
+    valid_upto: str
+    status: str
+    qr_code: Optional[str] = None
+    errors: Optional[List[str]] = None
+
+
+class EWayBillRecord(BaseModel):
+    """Stored E-Way Bill record"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    eway_bill_no: str
+    eway_bill_date: date
+    valid_upto: date
+    gstin: str
+    doc_type: str
+    doc_num: str
+    doc_date: date
+    from_gstin: str
+    to_gstin: str
+    vehicle_no: str
+    distance: float
+    tot_inv_val: float
+    status: str
+    qr_code: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# DOCUMENT ATTACHMENT MODELS
+# ==========================================
+
+class DocumentAttachment(BaseModel):
+    """Document attachment linked to transaction"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    transaction_type: str  # expense, income, gstr1, gstr3b, gstr9, tds, itr
+    transaction_id: str
+    file_name: str
+    file_type: str  # pdf, jpg, png, xlsx, json
+    file_size: int
+    file_data: str  # Base64 encoded
+    description: Optional[str] = None
+    uploaded_at: datetime = Field(default_factory=datetime.utcnow)
+    uploaded_by: Optional[str] = None
+
+
+# ==========================================
+# MULTI-GSTIN / ENTITY MODELS
+# ==========================================
+
+class BusinessEntity(BaseModel):
+    """Business entity with GSTIN"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    name: str
+    trade_name: Optional[str] = None
+    gstin: str
+    pan: str
+    address: str
+    city: str
+    state: str
+    pincode: str
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    is_default: bool = False
+    is_active: bool = True
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class EntityUserAccess(BaseModel):
+    """User access to business entities"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    entity_id: str
+    role: str  # owner, admin, accountant, viewer
+    permissions: List[str] = []
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# BANK RECONCILIATION MODELS
+# ==========================================
+
+class BankTransaction(BaseModel):
+    """Bank statement transaction"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    account_id: str
+    date: date
+    description: str
+    debit: float = 0.0
+    credit: float = 0.0
+    balance: float = 0.0
+    reference: Optional[str] = None
+    cheque_no: Optional[str] = None
+    raw_data: Dict[str, Any] = {}
+
+
+class BankAccount(BaseModel):
+    """Bank account for reconciliation"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    bank_name: str
+    account_name: str
+    account_number: str
+    ifsc: str
+    account_type: str  # current, savings, cc, od
+    opening_balance: float = 0.0
+    current_balance: float = 0.0
+    is_active: bool = True
+
+
+class ReconciliationMatch(BaseModel):
+    """Matched bank transaction with GST record"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    bank_transaction_id: str
+    gst_transaction_type: str  # expense, income
+    gst_transaction_id: str
+    match_type: str  # exact, amount_date, fuzzy, manual
+    confidence: float  # 0-100
+    matched_at: datetime = Field(default_factory=datetime.utcnow)
+    matched_by: Optional[str] = None
+
+
+# ==========================================
+# AUDIT TRAIL MODELS
+# ==========================================
+
+class AuditLog(BaseModel):
+    """Immutable audit log entry"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    user_id: Optional[str] = None
+    action: str  # create, update, delete, view, export, generate, file
+    resource_type: str  # expense, income, gstr1, gstr3b, gstr9, tds, itr, entity, attachment
+    resource_id: str
+    old_values: Optional[Dict[str, Any]] = None
+    new_values: Optional[Dict[str, Any]] = None
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# ITC REVERSAL ENGINE MODELS
+# ==========================================
+
+class ITCReversalRule(str, Enum):
+    RULE_37 = "rule_37"  # Non-payment to supplier within 180 days
+    RULE_39 = "rule_39"  # ISD distribution
+    RULE_42 = "rule_42"  # Capital goods - proportional reversal
+    RULE_43 = "rule_43"  # Input services - proportional reversal
+
+
+class ITCReversalRecord(BaseModel):
+    """ITC reversal calculation record"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    rule: ITCReversalRule
+    financial_year: str
+    period: str  # month or quarter
+    # Rule 37 specific
+    supplier_gstin: Optional[str] = None
+    invoice_number: Optional[str] = None
+    invoice_date: Optional[date] = None
+    days_overdue: Optional[int] = None
+    # Rule 42/43 specific
+    asset_type: Optional[str] = None  # capital_goods, input_services
+    asset_value: Optional[float] = None
+    gst_paid: Optional[float] = None
+    useful_life_months: Optional[int] = None
+    months_used: Optional[int] = None
+    # Common
+    itc_reversed_cgst: float = 0.0
+    itc_reversed_sgst: float = 0.0
+    itc_reversed_igst: float = 0.0
+    itc_reversed_cess: float = 0.0
+    total_itc_reversed: float = 0.0
+    reversal_date: date
+    reason: str
+    calculated_at: datetime = Field(default_factory=datetime.utcnow)
+    reviewed: bool = False
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+
+
+# ==========================================
+# REFUND TRACKING MODELS
+# ==========================================
+
+class RefundApplication(BaseModel):
+    """GST Refund application (RFD-01)"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    gstin: str
+    refund_type: str  # EXP, INV, EXC, OTH
+    financial_year: str
+    period: str
+    claim_amount: float
+    refund_reason: str
+    bank_account: Dict[str, str] = {}
+    status: str = "draft"  # draft, submitted, processing, sanctioned, rejected, paid
+    arn: Optional[str] = None  # Application Reference Number
+    arn_date: Optional[date] = None
+    acknowledgment_date: Optional[date] = None
+    processing_officer: Optional[str] = None
+    sanctioned_amount: float = 0.0
+    sanctioned_date: Optional[date] = None
+    payment_date: Optional[date] = None
+    rejection_reason: Optional[str] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# LUT/BOND MODELS
+# ==========================================
+
+class LUTBondRecord(BaseModel):
+    """Letter of Undertaking / Bond for exporters"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    gstin: str
+    type: str  # LUT or Bond
+    financial_year: str
+    bond_number: Optional[str] = None
+    bond_amount: float = 0.0
+    bank_guarantee: Optional[Dict[str, Any]] = None
+    status: str = "draft"  # draft, submitted, accepted, rejected, expired
+    arn: Optional[str] = None
+    arn_date: Optional[date] = None
+    valid_from: date
+    valid_upto: date
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+# ==========================================
+# CA/ACCOUNTANT PORTAL MODELS
+# ==========================================
+
+class CAAccountantAccess(BaseModel):
+    """CA/Accountant access to client data"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    ca_user_id: str
+    ca_name: str
+    ca_email: str
+    ca_firm: Optional[str] = None
+    ca_membership_no: Optional[str] = None
+    entity_id: str
+    permissions: List[str] = []  # view, export, generate, file
+    status: str = "pending"  # pending, active, revoked
+    invited_at: datetime = Field(default_factory=datetime.utcnow)
+    accepted_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+
+
+# ==========================================
+# OFFLINE IMPORT/EXPORT MODELS
+# ==========================================
+
+class ImportExportJob(BaseModel):
+    """Track import/export jobs for government portal formats"""
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    entity_id: str
+    job_type: str  # import, export
+    format_type: str  # gstr1_json, gstr3b_json, gstr9_json, gstr1_excel, itr_xml, etc.
+    direction: str  # in, out
+    file_name: Optional[str] = None
+    file_size: Optional[int] = None
+    records_count: int = 0
+    success_count: int = 0
+    error_count: int = 0
+    errors: List[str] = []
+    status: str = "pending"  # pending, processing, completed, failed
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+
 # Database setup
 async def init_database():
     """Initialize SQLite database with required tables"""
@@ -181,7 +973,393 @@ async def init_database():
                 user_context TEXT
             )
         ''')
-        
+
+        # Create ITR filings table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS itr_filings (
+                id TEXT PRIMARY KEY,
+                form_type TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                assessment_year TEXT NOT NULL,
+                regime TEXT NOT NULL,
+                pan TEXT NOT NULL,
+                aadhaar TEXT,
+                name TEXT NOT NULL,
+                dob TEXT NOT NULL,
+                mobile TEXT NOT NULL,
+                email TEXT NOT NULL,
+                address TEXT NOT NULL,
+                city TEXT NOT NULL,
+                state TEXT NOT NULL,
+                pincode TEXT NOT NULL,
+                bank_accounts TEXT,
+                calculation_data TEXT NOT NULL,
+                json_data TEXT,
+                status TEXT DEFAULT 'draft',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # Create GST returns table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS gst_returns (
+                id TEXT PRIMARY KEY,
+                return_type TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                fp TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                return_data TEXT NOT NULL,
+                status TEXT DEFAULT 'draft',
+                filed_at TEXT,
+                acknowledgment_no TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # Create TDS returns table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS tds_returns (
+                id TEXT PRIMARY KEY,
+                tan TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                quarter INTEGER NOT NULL,
+                form_type TEXT NOT NULL,
+                return_data TEXT NOT NULL,
+                status TEXT DEFAULT 'draft',
+                filed_at TEXT,
+                acknowledgment_no TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # Create compliance events table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS compliance_events (
+                id TEXT PRIMARY KEY,
+                event_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT,
+                due_date TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                period TEXT NOT NULL,
+                is_recurring BOOLEAN DEFAULT 0,
+                recurrence_pattern TEXT,
+                gstin TEXT,
+                tan TEXT,
+                pan TEXT,
+                completed BOOLEAN DEFAULT 0,
+                completed_at TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        # GSTR-2A/2B Reconciliation tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS gstr2a_data (
+                id TEXT PRIMARY KEY,
+                gstin TEXT NOT NULL,
+                fp TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                json_data TEXT NOT NULL,
+                summary TEXT,
+                uploaded_at TEXT NOT NULL
+            )
+        ''')
+
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS gstr2b_data (
+                id TEXT PRIMARY KEY,
+                gstin TEXT NOT NULL,
+                fp TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                json_data TEXT NOT NULL,
+                summary TEXT,
+                uploaded_at TEXT NOT NULL
+            )
+        ''')
+
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS reconciliation_results (
+                id TEXT PRIMARY KEY,
+                gstin TEXT NOT NULL,
+                fp TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                result_data TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        # E-Invoicing tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS irn_records (
+                id TEXT PRIMARY KEY,
+                irn TEXT NOT NULL,
+                ack_no TEXT NOT NULL,
+                ack_date TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                invoice_number TEXT NOT NULL,
+                invoice_date TEXT NOT NULL,
+                invoice_value REAL NOT NULL,
+                signed_invoice TEXT NOT NULL,
+                signed_qr_code TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        # E-Way Bill tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS ewaybill_records (
+                id TEXT PRIMARY KEY,
+                eway_bill_no TEXT NOT NULL,
+                eway_bill_date TEXT NOT NULL,
+                valid_upto TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                doc_type TEXT NOT NULL,
+                doc_num TEXT NOT NULL,
+                doc_date TEXT NOT NULL,
+                from_gstin TEXT NOT NULL,
+                to_gstin TEXT NOT NULL,
+                vehicle_no TEXT NOT NULL,
+                distance REAL NOT NULL,
+                tot_inv_val REAL NOT NULL,
+                status TEXT NOT NULL,
+                qr_code TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        # Document Attachments table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS document_attachments (
+                id TEXT PRIMARY KEY,
+                transaction_type TEXT NOT NULL,
+                transaction_id TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                file_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL,
+                file_data TEXT NOT NULL,
+                description TEXT,
+                uploaded_at TEXT NOT NULL,
+                uploaded_by TEXT
+            )
+        ''')
+
+        # Multi-GSTIN / Entity tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS business_entities (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                trade_name TEXT,
+                gstin TEXT NOT NULL UNIQUE,
+                pan TEXT NOT NULL,
+                address TEXT NOT NULL,
+                city TEXT NOT NULL,
+                state TEXT NOT NULL,
+                pincode TEXT NOT NULL,
+                phone TEXT,
+                email TEXT,
+                is_default BOOLEAN DEFAULT 0,
+                is_active BOOLEAN DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS entity_user_access (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                permissions TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        # Bank Reconciliation tables
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS bank_accounts (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                bank_name TEXT NOT NULL,
+                account_name TEXT NOT NULL,
+                account_number TEXT NOT NULL,
+                ifsc TEXT NOT NULL,
+                account_type TEXT NOT NULL,
+                opening_balance REAL DEFAULT 0,
+                current_balance REAL DEFAULT 0,
+                is_active BOOLEAN DEFAULT 1
+            )
+        ''')
+
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS bank_transactions (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                account_id TEXT NOT NULL,
+                date TEXT NOT NULL,
+                description TEXT NOT NULL,
+                debit REAL DEFAULT 0,
+                credit REAL DEFAULT 0,
+                balance REAL DEFAULT 0,
+                reference TEXT,
+                cheque_no TEXT,
+                raw_data TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS reconciliation_matches (
+                id TEXT PRIMARY KEY,
+                bank_transaction_id TEXT NOT NULL,
+                gst_transaction_type TEXT NOT NULL,
+                gst_transaction_id TEXT NOT NULL,
+                match_type TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                matched_at TEXT NOT NULL,
+                matched_by TEXT
+            )
+        ''')
+
+        # Audit Trail table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                user_id TEXT,
+                action TEXT NOT NULL,
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                old_values TEXT,
+                new_values TEXT,
+                ip_address TEXT,
+                user_agent TEXT,
+                timestamp TEXT NOT NULL
+            )
+        ''')
+
+        # ITC Reversal table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS itc_reversal_records (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                rule TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                period TEXT NOT NULL,
+                supplier_gstin TEXT,
+                invoice_number TEXT,
+                invoice_date TEXT,
+                days_overdue INTEGER,
+                asset_type TEXT,
+                asset_value REAL,
+                gst_paid REAL,
+                useful_life_months INTEGER,
+                months_used INTEGER,
+                itc_reversed_cgst REAL DEFAULT 0,
+                itc_reversed_sgst REAL DEFAULT 0,
+                itc_reversed_igst REAL DEFAULT 0,
+                itc_reversed_cess REAL DEFAULT 0,
+                total_itc_reversed REAL DEFAULT 0,
+                reversal_date TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                calculated_at TEXT NOT NULL,
+                reviewed BOOLEAN DEFAULT 0,
+                reviewed_by TEXT,
+                reviewed_at TEXT
+            )
+        ''')
+
+        # Refund Tracking table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS refund_applications (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                refund_type TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                period TEXT NOT NULL,
+                claim_amount REAL NOT NULL,
+                refund_reason TEXT NOT NULL,
+                bank_account TEXT,
+                status TEXT DEFAULT 'draft',
+                arn TEXT,
+                arn_date TEXT,
+                acknowledgment_date TEXT,
+                processing_officer TEXT,
+                sanctioned_amount REAL DEFAULT 0,
+                sanctioned_date TEXT,
+                payment_date TEXT,
+                rejection_reason TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # LUT/Bond table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS lut_bond_records (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                gstin TEXT NOT NULL,
+                type TEXT NOT NULL,
+                financial_year TEXT NOT NULL,
+                bond_number TEXT,
+                bond_amount REAL DEFAULT 0,
+                bank_guarantee TEXT,
+                status TEXT DEFAULT 'draft',
+                arn TEXT,
+                arn_date TEXT,
+                valid_from TEXT NOT NULL,
+                valid_upto TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+        # CA/Accountant Access table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS ca_accountant_access (
+                id TEXT PRIMARY KEY,
+                ca_user_id TEXT NOT NULL,
+                ca_name TEXT NOT NULL,
+                ca_email TEXT NOT NULL,
+                ca_firm TEXT,
+                ca_membership_no TEXT,
+                entity_id TEXT NOT NULL,
+                permissions TEXT,
+                status TEXT DEFAULT 'pending',
+                invited_at TEXT NOT NULL,
+                accepted_at TEXT,
+                revoked_at TEXT
+            )
+        ''')
+
+        # Import/Export Jobs table
+        await db.execute('''
+            CREATE TABLE IF NOT EXISTS import_export_jobs (
+                id TEXT PRIMARY KEY,
+                entity_id TEXT NOT NULL,
+                job_type TEXT NOT NULL,
+                format_type TEXT NOT NULL,
+                direction TEXT NOT NULL,
+                file_name TEXT,
+                file_size INTEGER,
+                records_count INTEGER DEFAULT 0,
+                success_count INTEGER DEFAULT 0,
+                error_count INTEGER DEFAULT 0,
+                errors TEXT,
+                status TEXT DEFAULT 'pending',
+                started_at TEXT,
+                completed_at TEXT,
+                created_at TEXT NOT NULL
+            )
+        ''')
+
         await db.commit()
 
 # GST Calculation Logic
@@ -591,31 +1769,2106 @@ For personalized advice on complex matters, consult a Chartered Accountant famil
 
 @api_router.delete("/expenses/{expense_id}")
 async def delete_expense(expense_id: str):
-    try:
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            cursor = await db.execute('DELETE FROM expenses WHERE id = ?', (expense_id,))
-            await db.commit()
-            
-            if cursor.rowcount == 0:
-                raise HTTPException(status_code=404, detail="Expense not found")
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute('DELETE FROM expenses WHERE id = ?', (expense_id,))
+        await db.commit()
         
-        return {"message": "Expense deleted successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Expense not found")
+    
+    return {"message": "Expense deleted successfully"}
 
 @api_router.delete("/income/{income_id}")
 async def delete_income(income_id: str):
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        cursor = await db.execute('DELETE FROM income WHERE id = ?', (income_id,))
+        await db.commit()
+        
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Income record not found")
+    
+    return {"message": "Income record deleted successfully"}
+
+
+# ==========================================
+# COMPLIANCE API ENDPOINTS
+# ==========================================
+
+# ITR Calculation & Filing
+@api_router.post("/compliance/itr/calculate", response_model=ITRCalculationResponse)
+async def calculate_itr(request: ITRFilingRequest):
+    """Calculate ITR for both old and new tax regimes"""
+    try:
+        # Get income and expense data for the financial year
+        fy_start = datetime.strptime(request.financial_year.split('-')[0] + '-04-01', '%Y-%m-%d')
+        fy_end = datetime.strptime(str(int(request.financial_year.split('-')[0]) + 1) + '-03-31', '%Y-%m-%d')
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            # Get income for the financial year
+            async with db.execute('''
+                SELECT * FROM income 
+                WHERE date >= ? AND date <= ?
+                ORDER BY date
+            ''', (fy_start.date().isoformat(), fy_end.date().isoformat())) as cursor:
+                income_rows = await cursor.fetchall()
+            
+            # Get expenses for the financial year
+            async with db.execute('''
+                SELECT * FROM expenses 
+                WHERE date >= ? AND date <= ?
+                ORDER BY date
+            ''', (fy_start.date().isoformat(), fy_end.date().isoformat())) as cursor:
+                expense_rows = await cursor.fetchall()
+        
+        # Calculate gross income
+        total_income = 0.0
+        for row in income_rows:
+            gst_calc = json.loads(row[7])
+            total_income += gst_calc.get('total_amount', 0)
+        
+        # Calculate business expenses
+        total_expenses = 0.0
+        for row in expense_rows:
+            gst_calc = json.loads(row[8])
+            total_expenses += gst_calc.get('total_amount', 0)
+        
+        # Calculate GST paid (ITC)
+        total_itc = 0.0
+        for row in expense_rows:
+            gst_calc = json.loads(row[8])
+            total_itc += gst_calc.get('total_gst', 0)
+        
+        gross_total_income = total_income
+        
+        # OLD REGIME CALCULATION
+        old_calc = ITROldRegimeCalculation()
+        old_calc.gross_total_income = gross_total_income
+        
+        # Standard deductions for old regime
+        # Note: In real implementation, these would come from user input
+        old_calc.sec_80c = min(150000.0, 150000.0)  # Max 1.5L
+        old_calc.sec_80d = min(25000.0, 25000.0)  # Health insurance
+        old_calc.sec_80e = 0.0  # Education loan
+        old_calc.sec_80g = 0.0  # Donations
+        old_calc.sec_80tta = min(10000.0, 10000.0)  # Savings interest
+        old_calc.sec_80ttb = 0.0  # Senior citizen
+        
+        old_calc.total_deductions = (
+            old_calc.sec_80c + old_calc.sec_80ccc + old_calc.sec_80ccd +
+            old_calc.sec_80d + old_calc.sec_80dd + old_calc.sec_80e +
+            old_calc.sec_80g + old_calc.sec_80tta + old_calc.sec_80ttb
+        )
+        
+        old_calc.net_taxable_income = max(0, old_calc.gross_total_income - old_calc.total_deductions)
+        
+        # Old regime tax slabs (FY 2024-25)
+        taxable = old_calc.net_taxable_income
+        if taxable <= 250000:
+            old_calc.tax_payable = 0
+        elif taxable <= 500000:
+            old_calc.tax_payable = (taxable - 250000) * 0.05
+        elif taxable <= 1000000:
+            old_calc.tax_payable = 12500 + (taxable - 500000) * 0.20
+        else:
+            old_calc.tax_payable = 112500 + (taxable - 1000000) * 0.30
+        
+        # Rebate u/s 87A
+        if taxable <= 500000:
+            old_calc.rebate_87a = min(old_calc.tax_payable, 12500)
+        else:
+            old_calc.rebate_87a = 0
+        
+        old_calc.tax_after_rebate = max(0, old_calc.tax_payable - old_calc.rebate_87a)
+        
+        # Surcharge
+        if old_calc.tax_after_rebate > 5000000:
+            old_calc.surcharge = old_calc.tax_after_rebate * 0.10
+        elif old_calc.tax_after_rebate > 10000000:
+            old_calc.surcharge = old_calc.tax_after_rebate * 0.15
+        elif old_calc.tax_after_rebate > 20000000:
+            old_calc.surcharge = old_calc.tax_after_rebate * 0.25
+        elif old_calc.tax_after_rebate > 50000000:
+            old_calc.surcharge = old_calc.tax_after_rebate * 0.37
+        else:
+            old_calc.surcharge = 0
+        
+        old_calc.cess = (old_calc.tax_after_rebate + old_calc.surcharge) * 0.04
+        old_calc.total_tax_liability = old_calc.tax_after_rebate + old_calc.surcharge + old_calc.cess
+        
+        # NEW REGIME CALCULATION
+        new_calc = ITRNewRegimeCalculation()
+        new_calc.gross_total_income = gross_total_income
+        new_calc.standard_deduction = 75000  # Standard deduction for salary
+        new_calc.sec_80ccd_2 = 0  # Employer NPS
+        new_calc.sec_80cch = 0  # Agniveer
+        
+        new_calc.total_deductions = new_calc.standard_deduction + new_calc.sec_80ccd_2 + new_calc.sec_80cch
+        new_calc.net_taxable_income = max(0, new_calc.gross_total_income - new_calc.total_deductions)
+        
+        # New regime tax slabs (FY 2024-25)
+        taxable_new = new_calc.net_taxable_income
+        if taxable_new <= 300000:
+            new_calc.tax_payable = 0
+        elif taxable_new <= 700000:
+            new_calc.tax_payable = (taxable_new - 300000) * 0.05
+        elif taxable_new <= 1000000:
+            new_calc.tax_payable = 20000 + (taxable_new - 700000) * 0.10
+        elif taxable_new <= 1200000:
+            new_calc.tax_payable = 50000 + (taxable_new - 1000000) * 0.15
+        elif taxable_new <= 1500000:
+            new_calc.tax_payable = 80000 + (taxable_new - 1200000) * 0.20
+        else:
+            new_calc.tax_payable = 140000 + (taxable_new - 1500000) * 0.30
+        
+        # Rebate u/s 87A (new regime)
+        if taxable_new <= 700000:
+            new_calc.rebate_87a = min(new_calc.tax_payable, 25000)
+        else:
+            new_calc.rebate_87a = 0
+        
+        new_calc.tax_after_rebate = max(0, new_calc.tax_payable - new_calc.rebate_87a)
+        
+        # Surcharge (new regime)
+        if new_calc.tax_after_rebate > 5000000:
+            new_calc.surcharge = new_calc.tax_after_rebate * 0.10
+        elif new_calc.tax_after_rebate > 10000000:
+            new_calc.surcharge = new_calc.tax_after_rebate * 0.15
+        elif new_calc.tax_after_rebate > 20000000:
+            new_calc.surcharge = new_calc.tax_after_rebate * 0.25
+        elif new_calc.tax_after_rebate > 50000000:
+            new_calc.surcharge = new_calc.tax_after_rebate * 0.37
+        else:
+            new_calc.surcharge = 0
+        
+        new_calc.cess = (new_calc.tax_after_rebate + new_calc.surcharge) * 0.04
+        new_calc.total_tax_liability = new_calc.tax_after_rebate + new_calc.surcharge + new_calc.cess
+        
+        # Determine recommended regime
+        recommended = TaxRegime.NEW if new_calc.total_tax_liability < old_calc.total_tax_liability else TaxRegime.OLD
+        tax_savings = abs(old_calc.total_tax_liability - new_calc.total_tax_liability)
+        
+        # Prepare JSON data for return filing
+        json_data = {
+            "personal_info": {
+                "pan": request.pan,
+                "name": request.name,
+                "dob": request.dob.isoformat(),
+                "mobile": request.mobile,
+                "email": request.email,
+                "address": request.address,
+                "city": request.city,
+                "state": request.state,
+                "pincode": request.pincode,
+            },
+            "financial_year": request.financial_year,
+            "assessment_year": request.assessment_year,
+            "form_type": request.form_type.value,
+            "regime": recommended.value,
+            "income": {
+                "gross_total": gross_total_income,
+                "business_income": gross_total_income - total_expenses,
+            },
+            "old_regime": old_calc.dict(),
+            "new_regime": new_calc.dict(),
+            "recommended_regime": recommended.value,
+            "tax_savings": tax_savings,
+        }
+        
+        # Save ITR filing
+        filing_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO itr_filings 
+                (id, form_type, financial_year, assessment_year, regime, pan, aadhaar, name, dob, 
+                 mobile, email, address, city, state, pincode, bank_accounts, 
+                 calculation_data, json_data, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                filing_id, request.form_type.value, request.financial_year, request.assessment_year,
+                request.regime.value, request.pan, request.aadhaar, request.name, request.dob.isoformat(),
+                request.mobile, request.email, request.address, request.city, request.state, request.pincode,
+                json.dumps(request.bank_accounts), json.dumps(old_calc.dict()), json.dumps(json_data),
+                'draft', datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        response = ITRCalculationResponse(
+            regime=request.regime,
+            form_type=request.form_type,
+            old_regime=old_calc,
+            new_regime=new_calc,
+            recommended_regime=recommended,
+            tax_savings=tax_savings,
+            json_data=json_data
+        )
+        
+        return response
+        
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"ITR calculation error: {str(e)}")
+
+
+@api_router.get("/compliance/itr/filings")
+async def get_itr_filings():
+    """Get all ITR filings"""
     try:
         async with aiosqlite.connect(str(DB_PATH)) as db:
-            cursor = await db.execute('DELETE FROM income WHERE id = ?', (income_id,))
+            async with db.execute('SELECT * FROM itr_filings ORDER BY created_at DESC') as cursor:
+                rows = await cursor.fetchall()
+        
+        filings = []
+        for row in rows:
+            filing = {
+                "id": row[0],
+                "form_type": row[1],
+                "financial_year": row[2],
+                "assessment_year": row[3],
+                "regime": row[4],
+                "pan": row[5],
+                "aadhaar": row[6],
+                "name": row[7],
+                "dob": row[8],
+                "mobile": row[9],
+                "email": row[10],
+                "address": row[11],
+                "city": row[12],
+                "state": row[13],
+                "pincode": row[14],
+                "bank_accounts": json.loads(row[15]) if row[15] else [],
+                "calculation_data": json.loads(row[16]) if row[16] else {},
+                "json_data": json.loads(row[17]) if row[17] else {},
+                "status": row[18],
+                "created_at": row[19],
+                "updated_at": row[20],
+            }
+            filings.append(filing)
+        
+        return filings
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# GST Return Endpoints
+@api_router.post("/compliance/gst/gstr1")
+async def generate_gstr1(request: GSTR1Request):
+    """Generate GSTR-1 return data"""
+    try:
+        # Get B2B and B2C invoices from income data
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT * FROM income 
+                WHERE strftime('%m%Y', date) = ?
+                ORDER BY date
+            ''', (request.fp,)) as cursor:
+                income_rows = await cursor.fetchall()
+        
+        items = []
+        for row in income_rows:
+            gst_calc = json.loads(row[7])
+            client_state = row[5] or ""
+            user_state = row[6] or "Karnataka"
+            
+            item = GSTR1Item(
+                gstin=request.gstin,
+                trade_name=row[4] or "Unknown",
+                invoice_number=row[8] or f"INV-{row[0][:8]}",
+                invoice_date=datetime.fromisoformat(row[1]).date(),
+                invoice_value=gst_calc.get('total_amount', 0),
+                place_of_supply=client_state,
+                reverse_charge=False,
+                invoice_type="B2B" if client_state != user_state else "B2C",
+                rate=gst_calc.get('gst_rate', 18),
+                taxable_value=gst_calc.get('base_amount', 0),
+                cgst=gst_calc.get('cgst', 0),
+                sgst=gst_calc.get('sgst', 0),
+                igst=gst_calc.get('igst', 0),
+                cess=0
+            )
+            items.append(item)
+        
+        # Save GSTR-1
+        return_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO gst_returns 
+                (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                return_id, "GSTR-1", request.gstin, request.fp, request.financial_year,
+                json.dumps([item.dict() for item in items]), "draft",
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return {
+            "id": return_id,
+            "gstin": request.gstin,
+            "fp": request.fp,
+            "financial_year": request.financial_year,
+            "total_invoices": len(items),
+            "total_value": sum(i.invoice_value for i in items),
+            "total_taxable": sum(i.taxable_value for i in items),
+            "total_cgst": sum(i.cgst for i in items),
+            "total_sgst": sum(i.sgst for i in items),
+            "total_igst": sum(i.igst for i in items),
+            "items": [item.dict() for item in items],
+            "status": "draft"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"GSTR-1 generation error: {str(e)}")
+
+
+@api_router.post("/compliance/gst/gstr3b")
+async def generate_gstr3b(request: GSTR3BRequest):
+    """Generate GSTR-3B return data"""
+    try:
+        # Get summary data from income and expenses
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT gst_calculation FROM income 
+                WHERE strftime('%m%Y', date) = ?
+            ''', (request.fp,)) as cursor:
+                income_rows = await cursor.fetchall()
+            
+            async with db.execute('''
+                SELECT gst_calculation FROM expenses 
+                WHERE strftime('%m%Y', date) = ?
+            ''', (request.fp,)) as cursor:
+                expense_rows = await cursor.fetchall()
+        
+        # Calculate totals
+        taxable_outward = 0.0
+        zero_rated_outward = 0.0
+        exempt_outward = 0.0
+        total_outward = 0.0
+        total_itc = 0.0
+        igst_liability = 0.0
+        cgst_liability = 0.0
+        sgst_liability = 0.0
+        
+        for row in income_rows:
+            gst_calc = json.loads(row[0])
+            taxable_outward += gst_calc.get('base_amount', 0)
+            total_outward += gst_calc.get('total_amount', 0)
+            igst_liability += gst_calc.get('igst', 0)
+            cgst_liability += gst_calc.get('cgst', 0)
+            sgst_liability += gst_calc.get('sgst', 0)
+        
+        for row in expense_rows:
+            gst_calc = json.loads(row[0])
+            total_itc += gst_calc.get('total_gst', 0)
+        
+        exempt_outward = total_outward - taxable_outward - zero_rated_outward
+        
+        # Auto-fill request with calculated values
+        request.taxable_outward = taxable_outward
+        request.zero_rated_outward = zero_rated_outward
+        request.exempt_outward = exempt_outward
+        request.total_outward = total_outward
+        request.itc_available = total_itc
+        request.itc_net = total_itc
+        request.igst_liability = igst_liability
+        request.cgst_liability = cgst_liability
+        request.sgst_liability = sgst_liability
+        request.total_liability = igst_liability + cgst_liability + sgst_liability
+        
+        # Save GSTR-3B
+        return_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO gst_returns 
+                (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                return_id, "GSTR-3B", request.gstin, request.fp, request.financial_year,
+                json.dumps(request.dict()), "draft",
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return {
+            "id": return_id,
+            "gstin": request.gstin,
+            "fp": request.fp,
+            "financial_year": request.financial_year,
+            "data": request.dict(),
+            "status": "draft"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"GSTR-3B generation error: {str(e)}")
+
+
+@api_router.post("/compliance/gst/gstr9")
+async def generate_gstr9(request: GSTR9Request):
+    """Generate GSTR-9 annual return"""
+    try:
+        # Get full year data
+        fy_start = request.financial_year.split('-')[0] + '-04-01'
+        fy_end = str(int(request.financial_year.split('-')[0]) + 1) + '-03-31'
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT gst_calculation FROM income 
+                WHERE date >= ? AND date <= ?
+            ''', (fy_start, fy_end)) as cursor:
+                income_rows = await cursor.fetchall()
+            
+            async with db.execute('''
+                SELECT gst_calculation FROM expenses 
+                WHERE date >= ? AND date <= ?
+            ''', (fy_start, fy_end)) as cursor:
+                expense_rows = await cursor.fetchall()
+        
+        # Calculate annual totals
+        b2b_supplies = 0.0
+        b2c_supplies = 0.0
+        export_supplies = 0.0
+        exempt_supplies = 0.0
+        itc_on_inputs = 0.0
+        itc_on_capital_goods = 0.0
+        itc_on_input_services = 0.0
+        total_itc = 0.0
+        
+        for row in income_rows:
+            gst_calc = json.loads(row[0])
+            amount = gst_calc.get('total_amount', 0)
+            if gst_calc.get('is_interstate', False):
+                b2b_supplies += amount
+            else:
+                b2c_supplies += amount
+        
+        for row in expense_rows:
+            gst_calc = json.loads(row[0])
+            total_itc += gst_calc.get('total_gst', 0)
+            # Simplified categorization
+            itc_on_inputs += gst_calc.get('total_gst', 0) * 0.4
+            itc_on_capital_goods += gst_calc.get('total_gst', 0) * 0.3
+            itc_on_input_services += gst_calc.get('total_gst', 0) * 0.3
+        
+        request.b2b_supplies = b2b_supplies
+        request.b2c_supplies = b2c_supplies
+        request.export_supplies = export_supplies
+        request.exempt_supplies = exempt_supplies
+        request.itc_on_inputs = itc_on_inputs
+        request.itc_on_capital_goods = itc_on_capital_goods
+        request.itc_on_input_services = itc_on_input_services
+        request.total_itc = total_itc
+        
+        # Save GSTR-9
+        return_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO gst_returns 
+                (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                return_id, "GSTR-9", request.gstin, "ANNUAL", request.financial_year,
+                json.dumps(request.dict()), "draft",
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return {
+            "id": return_id,
+            "gstin": request.gstin,
+            "financial_year": request.financial_year,
+            "data": request.dict(),
+            "status": "draft"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"GSTR-9 generation error: {str(e)}")
+
+
+@api_router.get("/compliance/gst/returns")
+async def get_gst_returns():
+    """Get all GST returns"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('SELECT * FROM gst_returns ORDER BY created_at DESC') as cursor:
+                rows = await cursor.fetchall()
+        
+        returns = []
+        for row in rows:
+            ret = {
+                "id": row[0],
+                "return_type": row[1],
+                "gstin": row[2],
+                "fp": row[3],
+                "financial_year": row[4],
+                "return_data": json.loads(row[5]) if row[5] else {},
+                "status": row[6],
+                "filed_at": row[7],
+                "acknowledgment_no": row[8],
+                "created_at": row[9],
+                "updated_at": row[10],
+            }
+            returns.append(ret)
+        
+        return returns
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# TDS Return Endpoints
+@api_router.post("/compliance/tds/return")
+async def generate_tds_return(request: TDSReturnRequest):
+    """Generate TDS return (Form 24Q/26Q/27Q)"""
+    try:
+        # Save TDS return
+        return_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO tds_returns 
+                (id, tan, financial_year, quarter, form_type, return_data, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                return_id, request.tan, request.financial_year, request.quarter,
+                request.form_type, json.dumps([p.dict() for p in request.payments]),
+                "draft", datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        total_tax = sum(p.tax_deducted for p in request.payments)
+        total_amount = sum(p.amount_paid for p in request.payments)
+        
+        return {
+            "id": return_id,
+            "tan": request.tan,
+            "financial_year": request.financial_year,
+            "quarter": request.quarter,
+            "form_type": request.form_type,
+            "total_payments": len(request.payments),
+            "total_amount": total_amount,
+            "total_tax_deducted": total_tax,
+            "payments": [p.dict() for p in request.payments],
+            "status": "draft"
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"TDS return generation error: {str(e)}")
+
+
+@api_router.get("/compliance/tds/returns")
+async def get_tds_returns():
+    """Get all TDS returns"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('SELECT * FROM tds_returns ORDER BY created_at DESC') as cursor:
+                rows = await cursor.fetchall()
+        
+        returns = []
+        for row in rows:
+            ret = {
+                "id": row[0],
+                "tan": row[1],
+                "financial_year": row[2],
+                "quarter": row[3],
+                "form_type": row[4],
+                "return_data": json.loads(row[5]) if row[5] else [],
+                "status": row[6],
+                "filed_at": row[7],
+                "acknowledgment_no": row[8],
+                "created_at": row[9],
+                "updated_at": row[10],
+            }
+            returns.append(ret)
+        
+        return returns
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Compliance Calendar Endpoints
+@api_router.post("/compliance/calendar", response_model=ComplianceCalendarResponse)
+async def generate_compliance_calendar(request: ComplianceCalendarRequest):
+    """Generate compliance calendar for the financial year"""
+    try:
+        fy_start_year = int(request.financial_year.split('-')[0])
+        fy_end_year = fy_start_year + 1
+        
+        events = []
+        
+        # Generate GST return due dates
+        months = [
+            ("Apr", 4, fy_start_year), ("May", 5, fy_start_year), ("Jun", 6, fy_start_year),
+            ("Jul", 7, fy_start_year), ("Aug", 8, fy_start_year), ("Sep", 9, fy_start_year),
+            ("Oct", 10, fy_start_year), ("Nov", 11, fy_start_year), ("Dec", 12, fy_start_year),
+            ("Jan", 1, fy_end_year), ("Feb", 2, fy_end_year), ("Mar", 3, fy_end_year)
+        ]
+        
+        for month_name, month_num, year in months:
+            # GSTR-1 (quarterly for turnover < 1.5Cr, else monthly)
+            if month_num in [4, 7, 10, 1]:  # Quarterly
+                due = date(year, month_num, 13)  # 13th of following month
+                events.append(ComplianceEvent(
+                    event_type=ComplianceEventType.GSTR1,
+                    title=f"GSTR-1 for {month_name} {year}",
+                    description="Quarterly outward supplies return",
+                    due_date=due,
+                    financial_year=request.financial_year,
+                    period=f"{month_name} {year}",
+                    is_recurring=True,
+                    recurrence_pattern="quarterly",
+                    gstin=request.gstin
+                ))
+            else:  # Monthly
+                due = date(year, month_num, 11)
+                events.append(ComplianceEvent(
+                    event_type=ComplianceEventType.GSTR1,
+                    title=f"GSTR-1 for {month_name} {year}",
+                    description="Monthly outward supplies return",
+                    due_date=due,
+                    financial_year=request.financial_year,
+                    period=f"{month_name} {year}",
+                    is_recurring=True,
+                    recurrence_pattern="monthly",
+                    gstin=request.gstin
+                ))
+            
+            # GSTR-3B (monthly, due 20th)
+            due = date(year, month_num, 20)
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.GSTR3B,
+                title=f"GSTR-3B for {month_name} {year}",
+                description="Monthly summary return with tax payment",
+                due_date=due,
+                financial_year=request.financial_year,
+                period=f"{month_name} {year}",
+                is_recurring=True,
+                recurrence_pattern="monthly",
+                gstin=request.gstin
+            ))
+            
+            # GST Payment (same as GSTR-3B due date)
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.GST_PAYMENT,
+                title=f"GST Payment for {month_name} {year}",
+                description="Monthly GST tax payment",
+                due_date=due,
+                financial_year=request.financial_year,
+                period=f"{month_name} {year}",
+                is_recurring=True,
+                recurrence_pattern="monthly",
+                gstin=request.gstin
+            ))
+        
+        # GSTR-9 Annual (due 31st Dec)
+        events.append(ComplianceEvent(
+            event_type=ComplianceEventType.GSTR9,
+            title="GSTR-9 Annual Return",
+            description="Annual GST return",
+            due_date=date(fy_end_year, 12, 31),
+            financial_year=request.financial_year,
+            period=f"FY {request.financial_year}",
+            is_recurring=True,
+            recurrence_pattern="annually",
+            gstin=request.gstin
+        ))
+        
+        # GSTR-9C Audit (if turnover > 2Cr)
+        events.append(ComplianceEvent(
+            event_type=ComplianceEventType.GSTR9C,
+            title="GSTR-9C Audit Report",
+            description="GST audit report for turnover > ₹2 Cr",
+            due_date=date(fy_end_year, 12, 31),
+            financial_year=request.financial_year,
+            period=f"FY {request.financial_year}",
+            gstin=request.gstin
+        ))
+        
+        # ITR Filing (due 31st July)
+        events.append(ComplianceEvent(
+            event_type=ComplianceEventType.ITR_FILING,
+            title="ITR Filing",
+            description="Income Tax Return filing for freelancers/business",
+            due_date=date(fy_end_year, 7, 31),
+            financial_year=request.financial_year,
+            period=f"A.Y. {fy_end_year}-{str(fy_end_year + 1)[2:]}",
+            is_recurring=True,
+            recurrence_pattern="annually",
+            pan=request.pan
+        ))
+        
+        # Advance Tax (4 installments)
+        advance_tax_dates = [
+            (6, 15, fy_start_year, "1st Installment (15%)"),
+            (9, 15, fy_start_year, "2nd Installment (45%)"),
+            (12, 15, fy_start_year, "3rd Installment (75%)"),
+            (3, 15, fy_end_year, "4th Installment (100%)")
+        ]
+        
+        for month, day, year, desc in advance_tax_dates:
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.ADVANCE_TAX,
+                title=f"Advance Tax - {desc}",
+                description=f"Advance tax payment - {desc}",
+                due_date=date(year, month, day),
+                financial_year=request.financial_year,
+                period=f"{date(year, month, day).strftime('%b %Y')}",
+                is_recurring=True,
+                recurrence_pattern="quarterly",
+                pan=request.pan
+            ))
+        
+        # TDS Returns (quarterly)
+        tds_quarters = [
+            (1, (4, 30, fy_end_year), "Q1 (Apr-Jun)"),
+            (2, (7, 31, fy_end_year), "Q2 (Jul-Sep)"),
+            (3, (10, 31, fy_end_year), "Q3 (Oct-Dec)"),
+            (4, (1, 31, fy_end_year + 1), "Q4 (Jan-Mar)")
+        ]
+        
+        for quarter, (month, day, year), period in tds_quarters:
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.TDS_RETURN,
+                title=f"TDS Return Q{quarter} - Form 26Q",
+                description=f"Quarterly TDS return for {period}",
+                due_date=date(year, month, day),
+                financial_year=request.financial_year,
+                period=period,
+                is_recurring=True,
+                recurrence_pattern="quarterly",
+                tan=request.tan
+            ))
+            
+            # TDS Payment (7th of next month)
+            payment_due = date(year, month, 7)
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.TDS_PAYMENT,
+                title=f"TDS Payment for Q{quarter}",
+                description=f"TDS deposit for {period}",
+                due_date=payment_due,
+                financial_year=request.financial_year,
+                period=period,
+                is_recurring=True,
+                recurrence_pattern="quarterly",
+                tan=request.tan
+            ))
+        
+        # Save events to database
+        for event in events:
+            async with aiosqlite.connect(str(DB_PATH)) as db:
+                await db.execute('''
+                    INSERT INTO compliance_events 
+                    (id, event_type, title, description, due_date, financial_year, period,
+                     is_recurring, recurrence_pattern, gstin, tan, pan, completed, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    event.id, event.event_type.value, event.title, event.description,
+                    event.due_date.isoformat(), event.financial_year, event.period,
+                    event.is_recurring, event.recurrence_pattern, event.gstin,
+                    event.tan, event.pan, event.completed, datetime.utcnow().isoformat()
+                ))
+                await db.commit()
+        
+        # Sort by due date
+        events.sort(key=lambda e: e.due_date)
+        
+        # Separate upcoming and overdue
+        today = date.today()
+        upcoming = [e for e in events if e.due_date >= today and not e.completed]
+        overdue = [e for e in events if e.due_date < today and not e.completed]
+        
+        return ComplianceCalendarResponse(
+            events=events,
+            upcoming=upcoming[:20],  # Next 20 upcoming
+            overdue=overdue
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Calendar generation error: {str(e)}")
+
+
+@api_router.get("/compliance/calendar")
+async def get_compliance_calendar(financial_year: str = None):
+    """Get compliance calendar events"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                async with db.execute('''
+                    SELECT * FROM compliance_events 
+                    WHERE financial_year = ?
+                    ORDER BY due_date
+                ''', (financial_year,)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('SELECT * FROM compliance_events ORDER BY due_date') as cursor:
+                    rows = await cursor.fetchall()
+        
+        events = []
+        for row in rows:
+            event = ComplianceEvent(
+                id=row[0],
+                event_type=ComplianceEventType(row[1]),
+                title=row[2],
+                description=row[3],
+                due_date=datetime.fromisoformat(row[4]).date(),
+                financial_year=row[5],
+                period=row[6],
+                is_recurring=bool(row[7]),
+                recurrence_pattern=row[8],
+                gstin=row[9],
+                tan=row[10],
+                pan=row[11],
+                completed=bool(row[12]),
+                completed_at=datetime.fromisoformat(row[13]) if row[13] else None,
+                created_at=datetime.fromisoformat(row[14])
+            )
+            events.append(event)
+        
+        today = date.today()
+        upcoming = [e for e in events if e.due_date >= today and not e.completed]
+        overdue = [e for e in events if e.due_date < today and not e.completed]
+        
+        return ComplianceCalendarResponse(
+            events=events,
+            upcoming=upcoming[:20],
+            overdue=overdue
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.patch("/compliance/calendar/{event_id}/complete")
+async def mark_compliance_complete(event_id: str):
+    """Mark a compliance event as completed"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            cursor = await db.execute('''
+                UPDATE compliance_events 
+                SET completed = 1, completed_at = ?
+                WHERE id = ?
+            ''', (datetime.utcnow().isoformat(), event_id))
             await db.commit()
             
             if cursor.rowcount == 0:
-                raise HTTPException(status_code=404, detail="Income record not found")
+                raise HTTPException(status_code=404, detail="Event not found")
         
-        return {"message": "Income record deleted successfully"}
+        return {"message": "Event marked as completed"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# GSTR-2A/2B RECONCILIATION ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/gstr2a/upload")
+async def upload_gstr2a(request: GSTR2AUploadRequest):
+    """Upload GSTR-2A JSON from GST portal"""
+    try:
+        # Parse GSTR-2A JSON
+        json_data = request.json_data
+        
+        # Save raw data
+        upload_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO gstr2a_data (id, gstin, fp, financial_year, json_data, uploaded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                upload_id, request.gstin, request.fp, request.financial_year,
+                json.dumps(json_data), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        # Parse invoices from GSTR-2A structure
+        invoices = []
+        if 'b2b' in json_data:
+            for supplier in json_data['b2b']:
+                supplier_gstin = supplier.get('ctin', '')
+                supplier_name = supplier.get('cfs', '')
+                for invoice in supplier.get('inv', []):
+                    inv_data = invoice.get('itms', [{}])[0]
+                    invoices.append(GSTR2AInvoice(
+                        supplier_gstin=supplier_gstin,
+                        supplier_name=supplier_name,
+                        invoice_number=invoice.get('inum', ''),
+                        invoice_date=datetime.strptime(invoice.get('idt', ''), '%d-%m-%Y').date() if invoice.get('idt') else date.today(),
+                        invoice_value=float(invoice.get('val', 0)),
+                        place_of_supply=invoice.get('pos', ''),
+                        reverse_charge=invoice.get('rchrg', 'N') == 'Y',
+                        invoice_type='B2B',
+                        rate=float(inv_data.get('rt', 0)),
+                        taxable_value=float(inv_data.get('txval', 0)),
+                        cgst=float(inv_data.get('camt', 0)),
+                        sgst=float(inv_data.get('samt', 0)),
+                        igst=float(inv_data.get('iamt', 0)),
+                        cess=float(inv_data.get('csamt', 0)),
+                        pos=invoice.get('pos', '')
+                    ))
+        
+        # Save parsed invoices
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            for inv in invoices:
+                await db.execute('''
+                    INSERT INTO gstr2a_invoices (id, gstin, fp, financial_year, supplier_gstin, supplier_name,
+                        invoice_number, invoice_date, invoice_value, place_of_supply, reverse_charge,
+                        invoice_type, rate, taxable_value, cgst, sgst, igst, cess, pos, matched)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    str(uuid.uuid4()), request.gstin, request.fp, request.financial_year,
+                    inv.supplier_gstin, inv.supplier_name, inv.invoice_number, inv.invoice_date.isoformat(),
+                    inv.invoice_value, inv.place_of_supply, inv.reverse_charge,
+                    inv.invoice_type, inv.rate, inv.taxable_value, inv.cgst, inv.sgst, inv.igst, inv.cess,
+                    inv.pos, inv.matched
+                ))
+            await db.commit()
+        
+        return {
+            "message": "GSTR-2A uploaded successfully",
+            "upload_id": upload_id,
+            "total_invoices": len(invoices),
+            "total_value": sum(i.invoice_value for i in invoices)
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"GSTR-2A upload error: {str(e)}")
+
+
+@api_router.post("/compliance/gstr2b/upload")
+async def upload_gstr2b(request: GSTR2AUploadRequest):
+    """Upload GSTR-2B JSON from GST portal"""
+    try:
+        upload_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO gstr2b_data (id, gstin, fp, financial_year, json_data, uploaded_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                upload_id, request.gstin, request.fp, request.financial_year,
+                json.dumps(request.json_data), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        # Parse GSTR-2B for ITC eligibility
+        json_data = request.json_data
+        itc_eligible = 0.0
+        itc_ineligible = 0.0
+        
+        if 'b2b' in json_data:
+            for supplier in json_data['b2b']:
+                for invoice in supplier.get('inv', []):
+                    for item in invoice.get('itms', []):
+                        itc_amt = float(item.get('itc_avl', 0))
+                        itc_eligible += itc_amt
+                        # Check ineligible
+                        if item.get('itc_avl') == 'N':
+                            itc_ineligible += float(item.get('txval', 0)) * float(item.get('rt', 0)) / 100
+        
+        return {
+            "message": "GSTR-2B uploaded successfully",
+            "upload_id": upload_id,
+            "itc_eligible": itc_eligible,
+            "itc_ineligible": itc_ineligible
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"GSTR-2B upload error: {str(e)}")
+
+
+@api_router.post("/compliance/reconcile")
+async def run_reconciliation(gstin: str, fp: str, financial_year: str):
+    """Run GSTR-2A/2B vs Purchase Register reconciliation"""
+    try:
+        # Get GSTR-2A invoices
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT * FROM gstr2a_invoices WHERE gstin = ? AND fp = ? AND financial_year = ?
+            ''', (gstin, fp, financial_year)) as cursor:
+                gstr2a_rows = await cursor.fetchall()
+            
+            # Get purchase invoices (expenses)
+            async with db.execute('''
+                SELECT * FROM expenses WHERE gstin = ? AND strftime('%m%Y', date) = ? AND financial_year = ?
+            ''', (gstin, fp, financial_year)) as cursor:
+                purchase_rows = await cursor.fetchall()
+        
+        # Build lookup maps
+        gstr2a_invoices = []
+        for row in gstr2a_rows:
+            gstr2a_invoices.append({
+                'id': row[0],
+                'supplier_gstin': row[4],
+                'invoice_number': row[6],
+                'invoice_date': row[7],
+                'invoice_value': row[8],
+                'taxable_value': row[12],
+                'cgst': row[13],
+                'sgst': row[14],
+                'igst': row[15],
+                'total_tax': row[13] + row[14] + row[15],
+                'matched': False
+            })
+        
+        purchase_invoices = []
+        for row in purchase_rows:
+            gst_calc = json.loads(row[8])
+            purchase_invoices.append({
+                'id': row[0],
+                'vendor_gstin': row[5] or '',
+                'invoice_number': row[7] or '',
+                'date': row[1],
+                'taxable_value': gst_calc.get('base_amount', 0),
+                'cgst': gst_calc.get('cgst', 0),
+                'sgst': gst_calc.get('sgst', 0),
+                'igst': gst_calc.get('igst', 0),
+                'total_tax': gst_calc.get('total_gst', 0),
+                'invoice_value': gst_calc.get('total_amount', 0),
+                'matched': False
+            })
+        
+        # Matching logic: exact match on GSTIN + Invoice Number + Value
+        matched = []
+        unmatched_gstr2a = []
+        unmatched_purchase = []
+        
+        for g2a in gstr2a_invoices:
+            match_found = False
+            for pur in purchase_invoices:
+                if not pur['matched'] and g2a['supplier_gstin'] == pur['vendor_gstin'] \
+                   and g2a['invoice_number'] == pur['invoice_number'] \
+                   and abs(g2a['invoice_value'] - pur['invoice_value']) < 1.0:
+                    match_found = True
+                    pur['matched'] = True
+                    g2a['matched'] = True
+                    matched.append({
+                        'gstr2a': g2a,
+                        'purchase': pur,
+                        'match_type': 'exact',
+                        'tax_diff': abs(g2a['total_tax'] - pur['total_tax'])
+                    })
+                    break
+            
+            if not match_found:
+                unmatched_gstr2a.append(g2a)
+        
+        for pur in purchase_invoices:
+            if not pur['matched']:
+                unmatched_purchase.append(pur)
+        
+        # Calculate totals
+        matched_value = sum(m['gstr2a']['invoice_value'] for m in matched)
+        unmatched_gstr2a_value = sum(u['invoice_value'] for u in unmatched_gstr2a)
+        unmatched_purchase_value = sum(u['invoice_value'] for u in unmatched_purchase)
+        
+        # Save reconciliation result
+        result_id = str(uuid.uuid4())
+        result = ReconciliationResult(
+            period=fp,
+            total_gstr2a_invoices=len(gstr2a_invoices),
+            total_purchase_invoices=len(purchase_invoices),
+            matched_count=len(matched),
+            unmatched_gstr2a=len(unmatched_gstr2a),
+            unmatched_purchase=len(unmatched_purchase),
+            matched_value=matched_value,
+            unmatched_gstr2a_value=unmatched_gstr2a_value,
+            unmatched_purchase_value=unmatched_purchase_value,
+            discrepancies=[m for m in matched if m['tax_diff'] > 1.0],
+            matched_invoices=matched,
+            unmatched_gstr2a_invoices=unmatched_gstr2a,
+            unmatched_purchase_invoices=unmatched_purchase
+        )
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO reconciliation_results (id, gstin, fp, financial_year, result_data, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (
+                result_id, gstin, fp, financial_year,
+                json.dumps(result.dict()), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Reconciliation error: {str(e)}")
+
+
+@api_router.get("/compliance/reconciliation/history")
+async def get_reconciliation_history(gstin: str, financial_year: str = None):
+    """Get reconciliation history"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                async with db.execute('''
+                    SELECT * FROM reconciliation_results 
+                    WHERE gstin = ? AND financial_year = ?
+                    ORDER BY created_at DESC
+                ''', (gstin, financial_year)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM reconciliation_results 
+                    WHERE gstin = ?
+                    ORDER BY created_at DESC
+                ''', (gstin,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        results = []
+        for row in rows:
+            results.append({
+                'id': row[0],
+                'gstin': row[1],
+                'fp': row[2],
+                'financial_year': row[3],
+                'result_data': json.loads(row[4]),
+                'created_at': row[5]
+            })
+        
+        return results
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# E-INVOICING (IRN) ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/einvoice/generate-irn")
+async def generate_irn(request: IRNGenerationRequest):
+    """Generate IRN via NIC E-Invoice API"""
+    try:
+        # In production, this would call NIC API
+        # For now, generate mock IRN
+        irn_hash = hashlib.sha256(
+            f"{request.invoice_data.supp_gstin}{request.invoice_data.doc_num}{request.invoice_data.doc_date}".encode()
+        ).hexdigest()[:64]
+        
+        irn = f"IRN{irn_hash[:10].upper()}"
+        ack_no = f"ACK{datetime.now().strftime('%Y%m%d')}{random.randint(10000, 99999)}"
+        ack_date = datetime.now().strftime('%Y-%m-%d')
+        
+        # Mock signed invoice and QR code
+        signed_invoice = base64.b64encode(json.dumps(request.invoice_data.dict()).encode()).decode()
+        signed_qr_code = base64.b64encode(f"{irn}|{ack_no}|{ack_date}".encode()).decode()
+        
+        # Save IRN record
+        record = IRNRecord(
+            irn=irn,
+            ack_no=ack_no,
+            ack_date=ack_date,
+            gstin=request.gstin,
+            invoice_number=request.invoice_data.doc_num,
+            invoice_date=datetime.strptime(request.invoice_data.doc_date, '%d/%m/%Y').date() if request.invoice_data.doc_date else date.today(),
+            invoice_value=request.invoice_data.tot_inv_val,
+            signed_invoice=signed_invoice,
+            signed_qr_code=signed_qr_code,
+            status='generated'
+        )
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO irn_records (id, irn, ack_no, ack_date, gstin, invoice_number, invoice_date,
+                    invoice_value, signed_invoice, signed_qr_code, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                record.id, record.irn, record.ack_no, record.ack_date, record.gstin,
+                record.invoice_number, record.invoice_date.isoformat(),
+                record.invoice_value, record.signed_invoice, record.signed_qr_code,
+                record.status, datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return IRNResponse(
+            irn=irn,
+            signed_invoice=signed_invoice,
+            signed_qr_code=signed_qr_code,
+            ack_no=ack_no,
+            ack_date=ack_date,
+            status='generated'
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"IRN generation error: {str(e)}")
+
+
+@api_router.get("/compliance/einvoice/irns")
+async def get_irn_records(gstin: str, financial_year: str = None):
+    """Get IRN records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                fy_start = financial_year.split('-')[0] + '-04-01'
+                fy_end = str(int(financial_year.split('-')[0]) + 1) + '-03-31'
+                async with db.execute('''
+                    SELECT * FROM irn_records 
+                    WHERE gstin = ? AND invoice_date >= ? AND invoice_date <= ?
+                    ORDER BY created_at DESC
+                ''', (gstin, fy_start, fy_end)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM irn_records WHERE gstin = ? ORDER BY created_at DESC
+                ''', (gstin,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        records = []
+        for row in rows:
+            records.append({
+                'id': row[0], 'irn': row[1], 'ack_no': row[2], 'ack_date': row[3],
+                'gstin': row[4], 'invoice_number': row[5], 'invoice_date': row[6],
+                'invoice_value': row[7], 'status': row[10], 'created_at': row[11]
+            })
+        return records
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# E-WAY BILL ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/ewaybill/generate")
+async def generate_ewaybill(request: EWayBillRequest):
+    """Generate E-Way Bill via NIC API"""
+    try:
+        # Mock E-Way Bill generation
+        eway_bill_no = f"EWB{datetime.now().strftime('%Y%m%d')}{random.randint(100000, 999999)}"
+        eway_bill_date = datetime.now().strftime('%d/%m/%Y')
+        
+        # Calculate validity (1 day per 100km)
+        validity_days = max(1, int(request.ewaybill_data.distance / 100) + 1)
+        valid_upto = (datetime.now() + timedelta(days=validity_days)).strftime('%d/%m/%Y')
+        
+        # Generate QR code data
+        qr_data = f"{eway_bill_no}|{request.ewaybill_data.from_gstin}|{request.ewaybill_data.to_gstin}|{request.ewaybill_data.tot_inv_val}"
+        qr_code = base64.b64encode(qr_data.encode()).decode()
+        
+        # Save record
+        record = EWayBillRecord(
+            eway_bill_no=eway_bill_no,
+            eway_bill_date=datetime.now().date(),
+            valid_upto=(datetime.now() + timedelta(days=validity_days)).date(),
+            gstin=request.gstin,
+            doc_type=request.ewaybill_data.doc_type,
+            doc_num=request.ewaybill_data.doc_num,
+            doc_date=datetime.strptime(request.ewaybill_data.doc_date, '%d/%m/%Y').date() if request.ewaybill_data.doc_date else date.today(),
+            from_gstin=request.ewaybill_data.from_gstin,
+            to_gstin=request.ewaybill_data.to_gstin,
+            vehicle_no=request.ewaybill_data.vehicle_no,
+            distance=request.ewaybill_data.distance,
+            tot_inv_val=request.ewaybill_data.tot_inv_val,
+            status='generated',
+            qr_code=qr_code
+        )
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO ewaybill_records (id, eway_bill_no, eway_bill_date, valid_upto, gstin,
+                    doc_type, doc_num, doc_date, from_gstin, to_gstin, vehicle_no,
+                    distance, tot_inv_val, status, qr_code, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                record.id, record.eway_bill_no, record.eway_bill_date.isoformat(),
+                record.valid_upto.isoformat(), record.gstin, record.doc_type,
+                record.doc_num, record.doc_date.isoformat(), record.from_gstin,
+                record.to_gstin, record.vehicle_no, record.distance,
+                record.tot_inv_val, record.status, record.qr_code,
+                datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        return EWayBillResponse(
+            eway_bill_no=eway_bill_no,
+            eway_bill_date=eway_bill_date,
+            valid_upto=valid_upto,
+            status='generated',
+            qr_code=qr_code
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"E-Way Bill generation error: {str(e)}")
+
+
+@api_router.get("/compliance/ewaybill/records")
+async def get_ewaybill_records(gstin: str, financial_year: str = None):
+    """Get E-Way Bill records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                fy_start = financial_year.split('-')[0] + '-04-01'
+                fy_end = str(int(financial_year.split('-')[0]) + 1) + '-03-31'
+                async with db.execute('''
+                    SELECT * FROM ewaybill_records 
+                    WHERE gstin = ? AND eway_bill_date >= ? AND eway_bill_date <= ?
+                    ORDER BY created_at DESC
+                ''', (gstin, fy_start, fy_end)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM ewaybill_records WHERE gstin = ? ORDER BY created_at DESC
+                ''', (gstin,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        records = []
+        for row in rows:
+            records.append({
+                'id': row[0], 'eway_bill_no': row[1], 'eway_bill_date': row[2],
+                'valid_upto': row[3], 'gstin': row[4], 'doc_type': row[5],
+                'doc_num': row[6], 'doc_date': row[7], 'from_gstin': row[8],
+                'to_gstin': row[9], 'vehicle_no': row[10], 'distance': row[11],
+                'tot_inv_val': row[12], 'status': row[13], 'qr_code': row[14],
+                'created_at': row[15]
+            })
+        return records
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# DOCUMENT ATTACHMENT ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/attachments/upload")
+async def upload_attachment(
+    transaction_type: str,
+    transaction_id: str,
+    file_name: str,
+    file_type: str,
+    file_data: str,  # base64
+    description: str = None,
+    uploaded_by: str = None
+):
+    """Upload document attachment"""
+    try:
+        file_size = len(base64.b64decode(file_data))
+        
+        attachment = DocumentAttachment(
+            transaction_type=transaction_type,
+            transaction_id=transaction_id,
+            file_name=file_name,
+            file_type=file_type,
+            file_size=file_size,
+            file_data=file_data,
+            description=description,
+            uploaded_by=uploaded_by
+        )
+        
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO document_attachments (id, transaction_type, transaction_id,
+                    file_name, file_type, file_size, file_data, description, uploaded_at, uploaded_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                attachment.id, attachment.transaction_type, attachment.transaction_id,
+                attachment.file_name, attachment.file_type, attachment.file_size,
+                attachment.file_data, attachment.description, attachment.uploaded_at.isoformat(),
+                attachment.uploaded_by
+            ))
+            await db.commit()
+        
+        return {"message": "Attachment uploaded", "id": attachment.id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/attachments/{transaction_type}/{transaction_id}")
+async def get_attachments(transaction_type: str, transaction_id: str):
+    """Get attachments for a transaction"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT * FROM document_attachments 
+                WHERE transaction_type = ? AND transaction_id = ?
+                ORDER BY uploaded_at DESC
+            ''', (transaction_type, transaction_id)) as cursor:
+                rows = await cursor.fetchall()
+        
+        attachments = []
+        for row in rows:
+            attachments.append({
+                'id': row[0], 'transaction_type': row[1], 'transaction_id': row[2],
+                'file_name': row[3], 'file_type': row[4], 'file_size': row[5],
+                'description': row[6], 'uploaded_at': row[7], 'uploaded_by': row[8]
+            })
+        return attachments
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# MULTI-GSTIN / ENTITY ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/entities")
+async def create_entity(entity: BusinessEntity):
+    """Create business entity"""
+    try:
+        # Check if default entity exists, if not make this default
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('SELECT COUNT(*) FROM business_entities WHERE is_default = 1') as cursor:
+                count = (await cursor.fetchone())[0]
+            
+            if count == 0:
+                entity.is_default = True
+            
+            await db.execute('''
+                INSERT INTO business_entities (id, name, trade_name, gstin, pan, address,
+                    city, state, pincode, phone, email, is_default, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                entity.id, entity.name, entity.trade_name, entity.gstin, entity.pan,
+                entity.address, entity.city, entity.state, entity.pincode,
+                entity.phone, entity.email, entity.is_default, entity.is_active,
+                entity.created_at.isoformat(), entity.updated_at.isoformat()
+            ))
+            await db.commit()
+        
+        return {"message": "Entity created", "id": entity.id, "is_default": entity.is_default}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/entities")
+async def get_entities():
+    """Get all business entities"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('SELECT * FROM business_entities WHERE is_active = 1 ORDER BY is_default DESC, created_at') as cursor:
+                rows = await cursor.fetchall()
+        
+        entities = []
+        for row in rows:
+            entities.append({
+                'id': row[0], 'name': row[1], 'trade_name': row[2], 'gstin': row[3],
+                'pan': row[4], 'address': row[5], 'city': row[6], 'state': row[7],
+                'pincode': row[8], 'phone': row[9], 'email': row[10],
+                'is_default': bool(row[11]), 'is_active': bool(row[12]),
+                'created_at': row[13], 'updated_at': row[14]
+            })
+        return entities
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.patch("/compliance/entities/{entity_id}/set-default")
+async def set_default_entity(entity_id: str):
+    """Set entity as default"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('UPDATE business_entities SET is_default = 0 WHERE is_default = 1')
+            await db.execute('UPDATE business_entities SET is_default = 1, updated_at = ? WHERE id = ?',
+                           (datetime.utcnow().isoformat(), entity_id))
+            await db.commit()
+        return {"message": "Default entity updated"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# BANK RECONCILIATION ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/bank/accounts")
+async def create_bank_account(account: BankAccount):
+    """Create bank account"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO bank_accounts (id, entity_id, bank_name, account_name,
+                    account_number, ifsc, account_type, opening_balance, current_balance, is_active)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                account.id, account.entity_id, account.bank_name, account.account_name,
+                account.account_number, account.ifsc, account.account_type,
+                account.opening_balance, account.opening_balance, account.is_active
+            ))
+            await db.commit()
+        return {"message": "Bank account created", "id": account.id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/bank/accounts")
+async def get_bank_accounts(entity_id: str = None):
+    """Get bank accounts"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if entity_id:
+                async with db.execute('SELECT * FROM bank_accounts WHERE entity_id = ? AND is_active = 1', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('SELECT * FROM bank_accounts WHERE is_active = 1') as cursor:
+                    rows = await cursor.fetchall()
+        
+        accounts = []
+        for row in rows:
+            accounts.append({
+                'id': row[0], 'entity_id': row[1], 'bank_name': row[2], 'account_name': row[3],
+                'account_number': row[4], 'ifsc': row[5], 'account_type': row[6],
+                'opening_balance': row[7], 'current_balance': row[8], 'is_active': bool(row[9])
+            })
+        return accounts
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.post("/compliance/bank/import-statement")
+async def import_bank_statement(
+    entity_id: str,
+    account_id: str,
+    file_data: str,  # base64 CSV
+    file_type: str = "csv"
+):
+    """Import bank statement from CSV"""
+    try:
+        import csv
+        import io
+        
+        content = base64.b64decode(file_data).decode('utf-8')
+        reader = csv.DictReader(io.StringIO(content))
+        
+        imported = 0
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            for row in reader:
+                # Expected columns: Date, Description, Debit, Credit, Balance, Reference, Cheque No
+                txn = BankTransaction(
+                    entity_id=entity_id,
+                    account_id=account_id,
+                    date=datetime.strptime(row.get('Date', row.get('date', '')), '%Y-%m-%d').date() if row.get('Date') or row.get('date') else date.today(),
+                    description=row.get('Description', row.get('description', '')),
+                    debit=float(row.get('Debit', row.get('debit', 0)) or 0),
+                    credit=float(row.get('Credit', row.get('credit', 0)) or 0),
+                    balance=float(row.get('Balance', row.get('balance', 0)) or 0),
+                    reference=row.get('Reference', row.get('reference')),
+                    cheque_no=row.get('Cheque No', row.get('cheque_no')),
+                    raw_data=row
+                )
+                
+                await db.execute('''
+                    INSERT INTO bank_transactions (id, entity_id, account_id, date, description,
+                        debit, credit, balance, reference, cheque_no, raw_data, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ''', (
+                    txn.id, txn.entity_id, txn.account_id, txn.date.isoformat(),
+                    txn.description, txn.debit, txn.credit, txn.balance,
+                    txn.reference, txn.cheque_no, json.dumps(txn.raw_data),
+                    datetime.utcnow().isoformat()
+                ))
+                imported += 1
+            
+            await db.commit()
+        
+        return {"message": f"Imported {imported} transactions", "count": imported}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Import error: {str(e)}")
+
+
+@api_router.post("/compliance/bank/reconcile")
+async def auto_reconcile(entity_id: str, account_id: str, tolerance_days: int = 3, amount_tolerance: float = 1.0):
+    """Auto-reconcile bank transactions with GST records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            # Get unreconciled bank transactions
+            async with db.execute('''
+                SELECT * FROM bank_transactions 
+                WHERE entity_id = ? AND account_id = ? 
+                AND id NOT IN (SELECT bank_transaction_id FROM reconciliation_matches)
+            ''', (entity_id, account_id)) as cursor:
+                bank_rows = await cursor.fetchall()
+            
+            # Get GST transactions (expenses + income)
+            async with db.execute('''
+                SELECT id, date, base_amount, total_amount, gst_calculation FROM expenses 
+                WHERE entity_id = ?
+                UNION ALL
+                SELECT id, date, base_amount, total_amount, gst_calculation FROM income 
+                WHERE entity_id = ?
+            ''', (entity_id, entity_id)) as cursor:
+                gst_rows = await cursor.fetchall()
+            
+            matches = []
+            for bank_row in bank_rows:
+                bank_id = bank_row[0]
+                bank_date = datetime.fromisoformat(bank_row[4]).date()
+                bank_amount = bank_row[6] if bank_row[6] > 0 else bank_row[5]  # credit or debit
+                
+                for gst_row in gst_rows:
+                    gst_id = gst_row[0]
+                    gst_date = datetime.fromisoformat(gst_row[1]).date()
+                    gst_calc = json.loads(gst_row[4])
+                    gst_amount = gst_calc.get('total_amount', 0)
+                    
+                    # Match criteria: within tolerance days and amount
+                    days_diff = abs((bank_date - gst_date).days)
+                    amount_diff = abs(bank_amount - gst_amount)
+                    
+                    if days_diff <= tolerance_days and amount_diff <= amount_tolerance:
+                        confidence = 100 - (days_diff * 10) - (amount_diff * 5)
+                        if confidence > 50:
+                            match = ReconciliationMatch(
+                                bank_transaction_id=bank_id,
+                                gst_transaction_type='expense' if 'expense' in str(gst_row) else 'income',
+                                gst_transaction_id=gst_id,
+                                match_type='auto',
+                                confidence=confidence,
+                                matched_by='system'
+                            )
+                            
+                            async with aiosqlite.connect(str(DB_PATH)) as db2:
+                                await db2.execute('''
+                                    INSERT INTO reconciliation_matches (id, bank_transaction_id,
+                                        gst_transaction_type, gst_transaction_id, match_type, confidence,
+                                        matched_at, matched_by)
+                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                ''', (
+                                    match.id, match.bank_transaction_id, match.gst_transaction_type,
+                                    match.gst_transaction_id, match.match_type, match.confidence,
+                                    match.matched_at.isoformat(), match.matched_by
+                                ))
+                                await db2.commit()
+                            
+                            matches.append({
+                                'bank_transaction_id': bank_id,
+                                'gst_transaction_id': gst_id,
+                                'confidence': confidence,
+                                'days_diff': days_diff,
+                                'amount_diff': amount_diff
+                            })
+                            break
+        
+        return {"message": f"Reconciled {len(matches)} transactions", "matches": matches}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/bank/reconciliation-matches")
+async def get_reconciliation_matches(entity_id: str):
+    """Get reconciliation matches"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with db.execute('''
+                SELECT rm.*, bt.date as bank_date, bt.description as bank_desc, bt.debit, bt.credit
+                FROM reconciliation_matches rm
+                JOIN bank_transactions bt ON rm.bank_transaction_id = bt.id
+                WHERE bt.entity_id = ?
+                ORDER BY rm.matched_at DESC
+            ''', (entity_id,)) as cursor:
+                rows = await cursor.fetchall()
+        
+        matches = []
+        for row in rows:
+            matches.append({
+                'id': row[0], 'bank_transaction_id': row[1], 'gst_transaction_type': row[2],
+                'gst_transaction_id': row[3], 'match_type': row[4], 'confidence': row[5],
+                'matched_at': row[6], 'matched_by': row[7],
+                'bank_date': row[8], 'bank_description': row[9], 'bank_debit': row[10], 'bank_credit': row[11]
+            })
+        return matches
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# AUDIT TRAIL ENDPOINTS
+# ==========================================
+
+async def log_audit(
+    entity_id: str, user_id: str, action: str, resource_type: str,
+    resource_id: str, old_values: dict = None, new_values: dict = None,
+    request: Request = None
+):
+    """Log audit entry"""
+    ip = request.client.host if request else None
+    ua = request.headers.get('user-agent') if request else None
+    
+    log = AuditLog(
+        entity_id=entity_id,
+        user_id=user_id,
+        action=action,
+        resource_type=resource_type,
+        resource_id=resource_id,
+        old_values=old_values,
+        new_values=new_values,
+        ip_address=ip,
+        user_agent=ua
+    )
+    
+    async with aiosqlite.connect(str(DB_PATH)) as db:
+        await db.execute('''
+            INSERT INTO audit_logs (id, entity_id, user_id, action, resource_type, resource_id,
+                old_values, new_values, ip_address, user_agent, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            log.id, log.entity_id, log.user_id, log.action, log.resource_type, log.resource_id,
+            json.dumps(log.old_values) if log.old_values else None,
+            json.dumps(log.new_values) if log.new_values else None,
+            log.ip_address, log.user_agent, log.timestamp.isoformat()
+        ))
+        await db.commit()
+
+
+@api_router.get("/compliance/audit-logs")
+async def get_audit_logs(entity_id: str, resource_type: str = None, limit: int = 100):
+    """Get audit logs"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if resource_type:
+                async with db.execute('''
+                    SELECT * FROM audit_logs 
+                    WHERE entity_id = ? AND resource_type = ?
+                    ORDER BY timestamp DESC LIMIT ?
+                ''', (entity_id, resource_type, limit)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM audit_logs 
+                    WHERE entity_id = ?
+                    ORDER BY timestamp DESC LIMIT ?
+                ''', (entity_id, limit)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        logs = []
+        for row in rows:
+            logs.append({
+                'id': row[0], 'entity_id': row[1], 'user_id': row[2], 'action': row[3],
+                'resource_type': row[4], 'resource_id': row[5],
+                'old_values': json.loads(row[6]) if row[6] else None,
+                'new_values': json.loads(row[7]) if row[7] else None,
+                'ip_address': row[8], 'user_agent': row[9], 'timestamp': row[10]
+            })
+        return logs
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# ITC REVERSAL ENGINE ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/itc-reversal/calculate")
+async def calculate_itc_reversal(record: ITCReversalRecord):
+    """Calculate ITC reversal per CGST Rules"""
+    try:
+        rule = record.rule
+        
+        if rule == ITCReversalRule.RULE_37:
+            # Rule 37: Non-payment to supplier within 180 days
+            # ITC reversed = Tax amount on invoices unpaid > 180 days
+            # Need: invoice_date, payment_date, tax amounts
+            pass  # Implemented in frontend with supplier payment tracking
+            
+        elif rule == ITCReversalRule.RULE_42:
+            # Rule 42: Capital goods - proportional reversal over 5 years
+            # Monthly reversal = (ITC on capital goods) / 60
+            if record.asset_value and record.gst_paid and record.useful_life_months:
+                monthly_reversal = record.gst_paid / record.useful_life_months
+                months_elapsed = record.months_used or 0
+                record.itc_reversed_cgst = monthly_reversal * months_elapsed / 2  # Assuming 50% CGST
+                record.itc_reversed_sgst = monthly_reversal * months_elapsed / 2
+                record.itc_reversed_igst = 0  # Capital goods usually interstate
+                record.total_itc_reversed = monthly_reversal * months_elapsed
+            
+        elif rule == ITCReversalRule.RULE_43:
+            # Rule 43: Input services - proportional reversal over useful life
+            if record.asset_value and record.gst_paid and record.useful_life_months:
+                monthly_reversal = record.gst_paid / record.useful_life_months
+                months_elapsed = record.months_used or 0
+                record.itc_reversed_cgst = monthly_reversal * months_elapsed / 2
+                record.itc_reversed_sgst = monthly_reversal * months_elapsed / 2
+                record.itc_reversed_igst = 0
+                record.total_itc_reversed = monthly_reversal * months_elapsed
+        
+        # Save record
+        record_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO itc_reversal_records (id, entity_id, rule, financial_year, period,
+                    supplier_gstin, invoice_number, invoice_date, days_overdue,
+                    asset_type, asset_value, gst_paid, useful_life_months, months_used,
+                    itc_reversed_cgst, itc_reversed_sgst, itc_reversed_igst, itc_reversed_cess,
+                    total_itc_reversed, reversal_date, reason, calculated_at, reviewed, reviewed_by, reviewed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                record_id, record.entity_id, record.rule.value, record.financial_year, record.period,
+                record.supplier_gstin, record.invoice_number, record.invoice_date.isoformat() if record.invoice_date else None,
+                record.days_overdue, record.asset_type, record.asset_value, record.gst_paid,
+                record.useful_life_months, record.months_used, record.itc_reversed_cgst,
+                record.itc_reversed_sgst, record.itc_reversed_igst, record.itc_reversed_cess,
+                record.total_itc_reversed, record.reversal_date.isoformat(), record.reason,
+                record.calculated_at.isoformat(), record.reviewed, record.reviewed_by,
+                record.reviewed_at.isoformat() if record.reviewed_at else None
+            ))
+            await db.commit()
+        
+        return {"message": "ITC reversal calculated", "id": record_id, "total_reversed": record.total_itc_reversed}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/itc-reversal/records")
+async def get_itc_reversal_records(entity_id: str, financial_year: str = None):
+    """Get ITC reversal records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                async with db.execute('''
+                    SELECT * FROM itc_reversal_records 
+                    WHERE entity_id = ? AND financial_year = ?
+                    ORDER BY calculated_at DESC
+                ''', (entity_id, financial_year)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM itc_reversal_records WHERE entity_id = ? ORDER BY calculated_at DESC
+                ''', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        records = []
+        for row in rows:
+            records.append({
+                'id': row[0], 'entity_id': row[1], 'rule': row[2], 'financial_year': row[3],
+                'period': row[4], 'supplier_gstin': row[5], 'invoice_number': row[6],
+                'invoice_date': row[7], 'days_overdue': row[8], 'asset_type': row[9],
+                'asset_value': row[10], 'gst_paid': row[11], 'useful_life_months': row[12],
+                'months_used': row[13], 'itc_reversed_cgst': row[14], 'itc_reversed_sgst': row[15],
+                'itc_reversed_igst': row[16], 'itc_reversed_cess': row[17],
+                'total_itc_reversed': row[18], 'reversal_date': row[19], 'reason': row[20],
+                'calculated_at': row[21], 'reviewed': bool(row[22]), 'reviewed_by': row[23],
+                'reviewed_at': row[24]
+            })
+        return records
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# REFUND TRACKING ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/refund/apply")
+async def apply_refund(refund: RefundApplication):
+    """Apply for GST refund (RFD-01)"""
+    try:
+        refund_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO refund_applications (id, entity_id, gstin, refund_type, financial_year,
+                    period, claim_amount, refund_reason, bank_account, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                refund_id, refund.entity_id, refund.gstin, refund.refund_type,
+                refund.financial_year, refund.period, refund.claim_amount,
+                refund.refund_reason, json.dumps(refund.bank_account), refund.status,
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        return {"message": "Refund application submitted", "id": refund_id, "arn": f"ARN{datetime.now().strftime('%Y%m%d')}{random.randint(10000, 99999)}"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/refund/applications")
+async def get_refund_applications(entity_id: str, financial_year: str = None):
+    """Get refund applications"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                async with db.execute('''
+                    SELECT * FROM refund_applications 
+                    WHERE entity_id = ? AND financial_year = ?
+                    ORDER BY created_at DESC
+                ''', (entity_id, financial_year)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM refund_applications WHERE entity_id = ? ORDER BY created_at DESC
+                ''', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        refunds = []
+        for row in rows:
+            refunds.append({
+                'id': row[0], 'entity_id': row[1], 'gstin': row[2], 'refund_type': row[3],
+                'financial_year': row[4], 'period': row[5], 'claim_amount': row[6],
+                'refund_reason': row[7], 'bank_account': json.loads(row[8]) if row[8] else {},
+                'status': row[9], 'arn': row[10], 'arn_date': row[11],
+                'acknowledgment_date': row[12], 'processing_officer': row[13],
+                'sanctioned_amount': row[14], 'sanctioned_date': row[15],
+                'payment_date': row[16], 'rejection_reason': row[17],
+                'created_at': row[18], 'updated_at': row[19]
+            })
+        return refunds
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# LUT/BOND ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/lut-bond/create")
+async def create_lut_bond(record: LUTBondRecord):
+    """Create LUT/Bond for exporters"""
+    try:
+        record_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO lut_bond_records (id, entity_id, gstin, type, financial_year,
+                    bond_number, bond_amount, bank_guarantee, status, arn, arn_date,
+                    valid_from, valid_upto, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                record_id, record.entity_id, record.gstin, record.type, record.financial_year,
+                record.bond_number, record.bond_amount, json.dumps(record.bank_guarantee) if record.bank_guarantee else None,
+                record.status, record.arn, record.arn_date.isoformat() if record.arn_date else None,
+                record.valid_from.isoformat(), record.valid_upto.isoformat(),
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        return {"message": "LUT/Bond created", "id": record_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/lut-bond/records")
+async def get_lut_bond_records(entity_id: str, financial_year: str = None):
+    """Get LUT/Bond records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if financial_year:
+                async with db.execute('''
+                    SELECT * FROM lut_bond_records 
+                    WHERE entity_id = ? AND financial_year = ?
+                    ORDER BY created_at DESC
+                ''', (entity_id, financial_year)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('''
+                    SELECT * FROM lut_bond_records WHERE entity_id = ? ORDER BY created_at DESC
+                ''', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+        
+        records = []
+        for row in rows:
+            records.append({
+                'id': row[0], 'entity_id': row[1], 'gstin': row[2], 'type': row[3],
+                'financial_year': row[4], 'bond_number': row[5], 'bond_amount': row[6],
+                'bank_guarantee': json.loads(row[7]) if row[7] else None, 'status': row[8],
+                'arn': row[9], 'arn_date': row[10], 'valid_from': row[11], 'valid_upto': row[12],
+                'created_at': row[13], 'updated_at': row[13]
+            })
+        return records
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# CA/ACCOUNTANT PORTAL ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/ca/invite")
+async def invite_ca(access: CAAccountantAccess):
+    """Invite CA/Accountant to access entity"""
+    try:
+        access_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO ca_accountant_access (id, ca_user_id, ca_name, ca_email, ca_firm,
+                    ca_membership_no, entity_id, permissions, status, invited_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                access_id, access.ca_user_id, access.ca_name, access.ca_email, access.ca_firm,
+                access.ca_membership_no, access.entity_id, json.dumps(access.permissions),
+                access.status, datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        # TODO: Send email invitation
+        return {"message": "CA invited successfully", "id": access_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/ca/access")
+async def get_ca_access(entity_id: str = None):
+    """Get CA access records"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if entity_id:
+                async with db.execute('SELECT * FROM ca_accountant_access WHERE entity_id = ?', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('SELECT * FROM ca_accountant_access') as cursor:
+                    rows = await cursor.fetchall()
+        
+        records = []
+        for row in rows:
+            records.append({
+                'id': row[0], 'ca_user_id': row[1], 'ca_name': row[2], 'ca_email': row[3],
+                'ca_firm': row[4], 'ca_membership_no': row[5], 'entity_id': row[6],
+                'permissions': json.loads(row[7]) if row[7] else [], 'status': row[8],
+                'invited_at': row[9], 'accepted_at': row[10], 'revoked_at': row[11]
+            })
+        return records
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.patch("/compliance/ca/access/{access_id}/accept")
+async def accept_ca_access(access_id: str):
+    """CA accepts invitation"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                UPDATE ca_accountant_access SET status = 'active', accepted_at = ? WHERE id = ?
+            ''', (datetime.utcnow().isoformat(), access_id))
+            await db.commit()
+        return {"message": "Access accepted"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# IMPORT/EXPORT JOBS ENDPOINTS
+# ==========================================
+
+@api_router.post("/compliance/import-export/start")
+async def start_import_export(job: ImportExportJob):
+    """Start import/export job for government portal formats"""
+    try:
+        job_id = str(uuid.uuid4())
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            await db.execute('''
+                INSERT INTO import_export_jobs (id, entity_id, job_type, format_type, direction,
+                    file_name, file_size, records_count, success_count, error_count,
+                    errors, status, started_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ''', (
+                job_id, job.entity_id, job.job_type, job.format_type, job.direction,
+                job.file_name, job.file_size, job.records_count, job.success_count,
+                job.error_count, json.dumps(job.errors), job.status,
+                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+            ))
+            await db.commit()
+        
+        # Process in background (simplified)
+        # In production, use background task queue
+        return {"message": "Job started", "id": job_id}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@api_router.get("/compliance/import-export/jobs")
+async def get_import_export_jobs(entity_id: str = None):
+    """Get import/export jobs"""
+    try:
+        async with aiosqlite.connect(str(DB_PATH)) as db:
+            if entity_id:
+                async with db.execute('SELECT * FROM import_export_jobs WHERE entity_id = ? ORDER BY created_at DESC', (entity_id,)) as cursor:
+                    rows = await cursor.fetchall()
+            else:
+                async with db.execute('SELECT * FROM import_export_jobs ORDER BY created_at DESC') as cursor:
+                    rows = await cursor.fetchall()
+        
+        jobs = []
+        for row in rows:
+            jobs.append({
+                'id': row[0], 'entity_id': row[1], 'job_type': row[2], 'format_type': row[3],
+                'direction': row[4], 'file_name': row[5], 'file_size': row[6],
+                'records_count': row[7], 'success_count': row[8], 'error_count': row[9],
+                'errors': json.loads(row[10]) if row[10] else [], 'status': row[11],
+                'started_at': row[12], 'completed_at': row[13], 'created_at': row[14]
+            })
+        return jobs
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -633,7 +3886,21 @@ app.add_middleware(
 @app.on_event("startup")
 async def startup_event():
     await init_database()
+    
+    # Initialize new services
+    await validation_engine.initialize()
+    await filing_engine.initialize()
+    await filing_scheduler.initialize()
+    
     print(f"GST Pro Desktop App started. Database: {DB_PATH}")
+    print(f"Services initialized: Validation Engine, Filing Engine, Filing Scheduler")
+
+
+# Shutdown event
+@app.on_event("shutdown")
+async def shutdown_event():
+    await filing_scheduler.shutdown()
+    print("GST Pro Desktop App shutting down. Scheduler stopped.")
 
 # Configure logging
 logging.basicConfig(

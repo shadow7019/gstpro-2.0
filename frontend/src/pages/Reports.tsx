@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react'
-import { FileText, Download, BarChart3, PieChart, TrendingUp, TrendingDown } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Button } from '../components/ui/button'
-import { Badge } from '../components/ui/badge'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs'
-import blink from '../blink/client'
-import { formatCurrency, formatDate } from '../utils/gstCalculations'
+import { FileText, Download, BarChart3, TrendingUp, TrendingDown } from 'lucide-react'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import blink from '@/blink/client'
+import { formatCurrency } from '@/utils/gstCalculation'
 
 interface GSTSummary {
   totalSales: number
@@ -18,10 +18,47 @@ interface GSTSummary {
   igstLiability: number
 }
 
+interface Expense {
+  id: string
+  date: string
+  description: string
+  category: string
+  baseAmount: number
+  totalAmount: number
+  totalGst: number
+  cgst: number
+  sgst: number
+  igst: number
+}
+
+interface Income {
+  id: string
+  date: string
+  description: string
+  baseAmount: number
+  totalAmount: number
+  totalGst: number
+  cgst: number
+  sgst: number
+  igst: number
+}
+
+interface MonthlyDataItem {
+  month: string
+  income: number
+  expenses: number
+  gst: number
+}
+
+interface CategoryBreakdownItem {
+  category: string
+  amount: number
+}
+
 export default function Reports() {
   const [gstSummary, setGstSummary] = useState<GSTSummary | null>(null)
-  const [expenses, setExpenses] = useState<any[]>([])
-  const [income, setIncome] = useState<any[]>([])
+  const [expenses, setExpenses] = useState<Expense[]>([])
+  const [income, setIncome] = useState<Income[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -38,19 +75,22 @@ export default function Reports() {
         blink.db.income.list()
       ])
       
-      setExpenses(expensesData)
-      setIncome(incomeData)
+      setExpenses(expensesData as Expense[])
+      setIncome(incomeData as Income[])
       
       // Calculate GST summary
+      const allExpenses = expensesData as Expense[]
+      const allIncome = incomeData as Income[]
+      
       const summary: GSTSummary = {
-        totalSales: incomeData.reduce((sum, item) => sum + (item.totalAmount || 0), 0),
-        totalPurchases: expensesData.reduce((sum, item) => sum + (item.totalAmount || 0), 0),
-        outputGst: incomeData.reduce((sum, item) => sum + (item.totalGst || 0), 0),
-        inputTaxCredit: expensesData.reduce((sum, item) => sum + (item.totalGst || 0), 0),
+        totalSales: allIncome.reduce((sum: number, item: Income) => sum + (item.totalAmount || 0), 0),
+        totalPurchases: allExpenses.reduce((sum: number, item: Expense) => sum + (item.totalAmount || 0), 0),
+        outputGst: allIncome.reduce((sum: number, item: Income) => sum + (item.totalGst || 0), 0),
+        inputTaxCredit: allExpenses.reduce((sum: number, item: Expense) => sum + (item.totalGst || 0), 0),
         netGstLiability: 0,
-        cgstLiability: incomeData.reduce((sum, item) => sum + (item.cgst || 0), 0) - expensesData.reduce((sum, item) => sum + (item.cgst || 0), 0),
-        sgstLiability: incomeData.reduce((sum, item) => sum + (item.sgst || 0), 0) - expensesData.reduce((sum, item) => sum + (item.sgst || 0), 0),
-        igstLiability: incomeData.reduce((sum, item) => sum + (item.igst || 0), 0) - expensesData.reduce((sum, item) => sum + (item.igst || 0), 0)
+        cgstLiability: allIncome.reduce((sum: number, item: Income) => sum + (item.cgst || 0), 0) - allExpenses.reduce((sum: number, item: Expense) => sum + (item.cgst || 0), 0),
+        sgstLiability: allIncome.reduce((sum: number, item: Income) => sum + (item.sgst || 0), 0) - allExpenses.reduce((sum: number, item: Expense) => sum + (item.sgst || 0), 0),
+        igstLiability: allIncome.reduce((sum: number, item: Income) => sum + (item.igst || 0), 0) - allExpenses.reduce((sum: number, item: Expense) => sum + (item.igst || 0), 0)
       }
       
       summary.netGstLiability = summary.outputGst - summary.inputTaxCredit
@@ -63,11 +103,11 @@ export default function Reports() {
     }
   }
 
-  const getMonthlyData = () => {
+  const getMonthlyData = (): MonthlyDataItem[] => {
     const monthlyData: { [key: string]: { income: number, expenses: number, gst: number } } = {}
     
     // Process income
-    income.forEach(item => {
+    income.forEach((item: Income) => {
       const month = new Date(item.date).toISOString().slice(0, 7) // YYYY-MM
       if (!monthlyData[month]) {
         monthlyData[month] = { income: 0, expenses: 0, gst: 0 }
@@ -77,7 +117,7 @@ export default function Reports() {
     })
     
     // Process expenses
-    expenses.forEach(item => {
+    expenses.forEach((item: Expense) => {
       const month = new Date(item.date).toISOString().slice(0, 7) // YYYY-MM
       if (!monthlyData[month]) {
         monthlyData[month] = { income: 0, expenses: 0, gst: 0 }
@@ -94,10 +134,10 @@ export default function Reports() {
       }))
   }
 
-  const getCategoryBreakdown = () => {
+  const getCategoryBreakdown = (): CategoryBreakdownItem[] => {
     const categoryData: { [key: string]: number } = {}
     
-    expenses.forEach(expense => {
+    expenses.forEach((expense: Expense) => {
       const category = expense.category || 'other'
       categoryData[category] = (categoryData[category] || 0) + (expense.totalAmount || 0)
     })

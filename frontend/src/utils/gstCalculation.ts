@@ -39,15 +39,14 @@ export const indianStates = [
 
 export function getGstRateForCategory(category: string): number {
   const categoryData = expenseCategories.find(cat => cat.value === category)
-  return categoryData?.rate || 18
+  return categoryData?.rate ?? 18
 }
 
 export function calculateGst(
   baseAmount: number,
   userState: string,
   vendorState: string,
-  category?: string,
-  isIncome: boolean = false
+  category?: string
 ): GSTCalculation {
   const gstRate = category ? getGstRateForCategory(category) : 18
   const isInterstate = userState.toLowerCase() !== vendorState.toLowerCase()

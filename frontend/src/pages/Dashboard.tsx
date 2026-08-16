@@ -12,11 +12,11 @@ import {
   Info,
   Lightbulb
 } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Button } from '../components/ui/button'
-import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert'
-import blink from '../blink/client'
-import { formatCurrency, formatDate } from '../utils/gstCalculations'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import blink from '@/blink/client'
+import { formatCurrency, formatDate } from '@/utils/gstCalculation'
 
 interface GSTSummary {
   totalSales: number
@@ -51,6 +51,13 @@ interface Income {
   createdAt: string
 }
 
+interface Insight {
+  type: 'warning' | 'info'
+  title: string
+  description: string
+  action: string
+}
+
 export default function Dashboard() {
   const [gstSummary, setGstSummary] = useState<GSTSummary | null>(null)
   const [recentExpenses, setRecentExpenses] = useState<Expense[]>([])
@@ -66,29 +73,32 @@ export default function Dashboard() {
       setLoading(true)
       
       // Fetch expenses
-      const expenses = await blink.db.expenses.list({
+      const expensesResult = await blink.db.expenses.list({
         orderBy: { createdAt: 'desc' },
         limit: 5
       })
       
       // Fetch income
-      const income = await blink.db.income.list({
+      const incomeResult = await blink.db.income.list({
         orderBy: { createdAt: 'desc' },
         limit: 5
       })
       
-      setRecentExpenses(expenses)
-      setRecentIncome(income)
+      setRecentExpenses(expensesResult as Expense[])
+      setRecentIncome(incomeResult as Income[])
       
       // Calculate GST summary
-      const allExpenses = await blink.db.expenses.list()
-      const allIncome = await blink.db.income.list()
+      const allExpensesResult = await blink.db.expenses.list()
+      const allIncomeResult = await blink.db.income.list()
+      
+      const allExpenses = allExpensesResult as Expense[]
+      const allIncome = allIncomeResult as Income[]
       
       const summary: GSTSummary = {
-        totalSales: allIncome.reduce((sum, item) => sum + (item.totalAmount || 0), 0),
-        totalPurchases: allExpenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0),
-        outputGst: allIncome.reduce((sum, item) => sum + (item.totalGst || 0), 0),
-        inputTaxCredit: allExpenses.reduce((sum, item) => sum + (item.totalGst || 0), 0),
+        totalSales: allIncome.reduce((sum: number, item: Income) => sum + (item.totalAmount || 0), 0),
+        totalPurchases: allExpenses.reduce((sum: number, item: Expense) => sum + (item.totalAmount || 0), 0),
+        outputGst: allIncome.reduce((sum: number, item: Income) => sum + (item.totalGst || 0), 0),
+        inputTaxCredit: allExpenses.reduce((sum: number, item: Expense) => sum + (item.totalGst || 0), 0),
         netGstLiability: 0,
         cgstLiability: 0,
         sgstLiability: 0,
@@ -105,10 +115,10 @@ export default function Dashboard() {
     }
   }
 
-  const getDashboardInsights = () => {
+  const getDashboardInsights = (): Insight[] => {
     if (!gstSummary) return []
     
-    const insights = []
+    const insights: Insight[] = []
     
     // GST Liability Alert
     if (gstSummary.netGstLiability > 50000) {

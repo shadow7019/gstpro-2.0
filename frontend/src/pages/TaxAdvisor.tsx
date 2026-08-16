@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react'
 import { Bot, MessageCircle, Lightbulb, HelpCircle, Send } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Button } from '../components/ui/button'
-import { Textarea } from '../components/ui/textarea'
-import { Label } from '../components/ui/label'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Textarea } from '@/components/ui/textarea'
+import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import blink from '../blink/client'
+import blink from '@/blink/client'
 
 interface TaxConsultation {
   id: string
@@ -14,6 +14,25 @@ interface TaxConsultation {
   query: string
   response: string
   createdAt: string
+}
+
+interface Expense {
+  id: string
+  date: string
+  description: string
+  category: string
+  baseAmount: number
+  totalAmount: number
+  totalGst: number
+}
+
+interface Income {
+  id: string
+  date: string
+  description: string
+  baseAmount: number
+  totalAmount: number
+  totalGst: number
 }
 
 const quickTaxQueries = [
@@ -30,10 +49,10 @@ export default function TaxAdvisor() {
   const [taxAdvice, setTaxAdvice] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [consultations, setConsultations] = useState<TaxConsultation[]>([])
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<{ id: string } | null>(null)
 
   useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state) => {
+    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: { id: string } | null }) => {
       setUser(state.user)
       if (state.user) {
         fetchConsultations()
@@ -48,7 +67,7 @@ export default function TaxAdvisor() {
         orderBy: { createdAt: 'desc' },
         limit: 10
       })
-      setConsultations(data)
+      setConsultations(data as TaxConsultation[])
     } catch (error) {
       console.error('Error fetching consultations:', error)
     }
@@ -70,13 +89,16 @@ export default function TaxAdvisor() {
     
     try {
       // Get user's financial context
-      const expenses = await blink.db.expenses.list()
-      const income = await blink.db.income.list()
+      const expensesResult = await blink.db.expenses.list()
+      const incomeResult = await blink.db.income.list()
       
-      const totalSales = income.reduce((sum, item) => sum + (item.totalAmount || 0), 0)
-      const totalPurchases = expenses.reduce((sum, item) => sum + (item.totalAmount || 0), 0)
-      const outputGst = income.reduce((sum, item) => sum + (item.totalGst || 0), 0)
-      const inputTaxCredit = expenses.reduce((sum, item) => sum + (item.totalGst || 0), 0)
+      const expenses = expensesResult as Expense[]
+      const income = incomeResult as Income[]
+      
+      const totalSales = income.reduce((sum: number, item: Income) => sum + (item.totalAmount || 0), 0)
+      const totalPurchases = expenses.reduce((sum: number, item: Expense) => sum + (item.totalAmount || 0), 0)
+      const outputGst = income.reduce((sum: number, item: Income) => sum + (item.totalGst || 0), 0)
+      const inputTaxCredit = expenses.reduce((sum: number, item: Expense) => sum + (item.totalGst || 0), 0)
       const netGstLiability = outputGst - inputTaxCredit
       
       const context = `

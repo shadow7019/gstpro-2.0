@@ -1,15 +1,15 @@
 import { useState, useEffect } from 'react'
-import { PlusCircle, Trash2, Edit } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Button } from '../components/ui/button'
-import { Input } from '../components/ui/input'
-import { Label } from '../components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import { Badge } from '../components/ui/badge'
+import { PlusCircle, Trash2 } from 'lucide-react'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
-import blink from '../blink/client'
-import { calculateGst, expenseCategories, indianStates, formatCurrency, formatDate } from '../utils/gstCalculations'
+import blink from '@/blink/client'
+import { calculateGst, expenseCategories, indianStates, formatCurrency, formatDate } from '@/utils/gstCalculation'
 
 interface Expense {
   id: string
@@ -37,7 +37,7 @@ export default function Expenses() {
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<{ id: string } | null>(null)
   
   const [expenseForm, setExpenseForm] = useState({
     date: new Date().toISOString().split('T')[0],
@@ -51,7 +51,7 @@ export default function Expenses() {
   })
 
   useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state) => {
+    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: { id: string } | null }) => {
       setUser(state.user)
       if (state.user) {
         fetchExpenses()
@@ -66,7 +66,7 @@ export default function Expenses() {
       const data = await blink.db.expenses.list({
         orderBy: { createdAt: 'desc' }
       })
-      setExpenses(data)
+      setExpenses(data as Expense[])
     } catch (error) {
       console.error('Error fetching expenses:', error)
       toast.error('Failed to fetch expenses')
@@ -340,7 +340,7 @@ export default function Expenses() {
                       <TableCell className="font-medium">{expense.description}</TableCell>
                       <TableCell>
                         <Badge variant="secondary">
-                          {expenseCategories.find(cat => cat.value === expense.category)?.label || expense.category}
+                          {expenseCategories.find((cat: { value: string; label: string }) => cat.value === expense.category)?.label || expense.category}
                         </Badge>
                       </TableCell>
                       <TableCell>{expense.vendorName || '-'}</TableCell>

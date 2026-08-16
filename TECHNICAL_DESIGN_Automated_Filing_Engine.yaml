@@ -1,0 +1,1155 @@
+# Technical Design Document: Automated GST Filing Engine
+
+## 1. API Contracts (OpenAPI 3.0)
+
+### 1.1 Filing Schedule Management
+
+```yaml
+openapi: 3.0.3
+info:
+  title: GST Pro - Automated Filing Engine API
+  version: 1.0.0
+  description: Automated GST Filing Engine with Scheduler & Multi-Entity Consolidation
+
+servers:
+  - url: https://api.gstpro.in/api/v1
+    description: Production
+  - url: https://staging-api.gstpro.in/api/v1
+    description: Staging
+
+paths:
+  /filing/schedules:
+    get:
+      summary: List all filing schedules
+      tags: [Filing Schedules]
+      parameters:
+        - name: entity_id
+          in: query
+          schema:
+            type: string
+        - name: gstin
+          in: query
+          schema:
+            type: string
+        - name: return_type
+          in: query
+          schema:
+            type: string
+            enum: [GSTR-1, GSTR-3B, GSTR-9]
+        - name: is_active
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: Paginated list of filing schedules
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFilingSchedules'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+    post:
+      summary: Create new filing schedule
+      tags: [Filing Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilingScheduleCreate'
+      responses:
+        '201':
+          description: Filing schedule created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingScheduleResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /filing/schedules/{schedule_id}:
+    get:
+      summary: Get filing schedule by ID
+      tags: [Filing Schedules]
+      parameters:
+        - name: schedule_id
+          in: path
+          required: true
+          schema:
+            type: string
+          format: uuid
+      responses:
+        '200':
+          description: Filing schedule details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingScheduleResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    patch:
+      summary: Update filing schedule
+      tags: [Filing Schedules]
+      parameters:
+        - name: schedule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilingScheduleUpdate'
+      responses:
+        '200':
+          description: Filing schedule updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingScheduleResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      summary: Delete filing schedule
+      tags: [Filing Schedules]
+      parameters:
+        - name: schedule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Filing schedule deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /filing/schedules/{schedule_id}/trigger:
+    post:
+      summary: Manually trigger a filing job
+      tags: [Filing Schedules]
+      parameters:
+        - name: schedule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: Filing job queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingJobResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /filing/jobs:
+    get:
+      summary: List filing jobs
+      tags: [Filing Jobs]
+      parameters:
+        - name: schedule_id
+          in: query
+          schema:
+            type: string
+        - name: entity_id
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, validating, filing, success, failed, retrying]
+        - name: from_date
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: to_date
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: Paginated list of filing jobs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedFilingJobs'
+
+  /filing/jobs/{job_id}:
+    get:
+      summary: Get filing job details
+      tags: [Filing Jobs]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Filing job details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingJobDetailResponse'
+
+    post:
+      summary: Retry failed filing job
+      tags: [Filing Jobs]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: Filing job queued for retry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingJobResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /filing/jobs/{job_id}/cancel:
+    post:
+      summary: Cancel pending filing job
+      tags: [Filing Jobs]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Filing job cancelled
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /filing/jobs/{job_id}/report:
+    get:
+      summary: Download filing report
+      tags: [Filing Jobs]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [pdf, excel, json]
+            default: pdf
+      responses:
+        '200':
+          description: Filing report file
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FilingReportResponse'
+
+  /consolidation/entities:
+    get:
+      summary: List entity consolidations
+      tags: [Entity Consolidation]
+      parameters:
+        - name: parent_entity_id
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of entity consolidations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityConsolidationListResponse'
+
+    post:
+      summary: Create entity consolidation
+      tags: [Entity Consolidation]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntityConsolidationCreate'
+      responses:
+        '201':
+          description: Entity consolidation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityConsolidationResponse'
+
+  /consolidation/entities/{consolidation_id}:
+    get:
+      summary: Get entity consolidation details
+      tags: [Entity Consolidation]
+      parameters:
+        - name: consolidation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Entity consolidation details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityConsolidationDetailResponse'
+
+    patch:
+      summary: Update entity consolidation
+      tags: [Entity Consolidation]
+      parameters:
+        - name: consolidation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntityConsolidationUpdate'
+      responses:
+        '200':
+          description: Entity consolidation updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EntityConsolidationResponse'
+
+    delete:
+      summary: Delete entity consolidation
+      tags: [Entity Consolidation]
+      parameters:
+        - name: consolidation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Entity consolidation deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /consolidation/entities/{consolidation_id}/filing:
+    post:
+      summary: Generate consolidated filing
+      tags: [Entity Consolidation]
+      parameters:
+        - name: consolidation_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsolidatedFilingRequest'
+      responses:
+        '202':
+          description: Consolidated filing queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsolidatedFilingJobResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /consolidation/filings:
+    get:
+      summary: List consolidated filings
+      tags: [Entity Consolidation]
+      parameters:
+        - name: parent_entity_id
+          in: query
+          schema:
+            type: string
+        - name: financial_year
+          in: query
+          schema:
+            type: string
+        - name: period
+          in: query
+            schema:
+              type: string
+        - name: page
+          in: query
+            schema:
+              type: integer
+              default: 1
+        - name: page_size
+          in: query
+            schema:
+              type: integer
+              default: 20
+              maximum: 100
+      responses:
+        '200':
+          description: List of consolidated filings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedConsolidatedFilings'
+
+  /validation/pre-filing:
+    post:
+      summary: Run pre-filing validation
+      tags: [Validation]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PreFilingValidationRequest'
+      responses:
+        '200':
+          description: Validation results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreFilingValidationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+components:
+  schemas:
+    FilingScheduleCreate:
+      type: object
+      required:
+        - entity_id
+        - gstin
+        - return_type
+        - cron_expression
+        - financial_year
+      properties:
+        entity_id:
+          type: string
+          format: uuid
+          description: Parent entity ID
+        gstin:
+          type: string
+          pattern: '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$'
+          description: 15-character GSTIN
+        return_type:
+          type: string
+          enum: [GSTR-1, GSTR-3B, GSTR-9]
+        cron_expression:
+          type: string
+          pattern: '^(\\*|([0-5]?\\d)) (\\*|([01]?\\d|2[0-3])) (\\*|([1-9]|[12]\\d|3[01])) (\\*|([1-9]|1[0-2])) (\\*|[0-6])$'
+          description: Cron expression (e.g., "0 9 20 * *" for 20th at 9AM)
+        financial_year:
+          type: string
+          pattern: '^\\d{4}-\\d{2}$'
+          description: Financial year (e.g., "2024-25")
+        period:
+          type: string
+          description: Filing period (e.g., "012025" for Jan 2025)
+        timezone:
+          type: string
+          default: "Asia/Kolkata"
+        is_active:
+          type: boolean
+          default: true
+        pre_validation:
+          type: boolean
+          default: true
+        auto_retry:
+          type: boolean
+          default: true
+        max_retries:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+        retry_delay_minutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+          default: 30
+        notify_on_success:
+          type: boolean
+          default: true
+        notify_on_failure:
+          type: boolean
+          default: true
+        notification_channels:
+          type: array
+          items:
+            type: string
+            enum: [email, in_app, webhook, sms]
+          default: ["email", "in_app"]
+
+    FilingScheduleUpdate:
+      type: object
+      properties:
+        cron_expression:
+          type: string
+          pattern: '^(\\*|([0-5]?\\d)) (\\*|([01]?\\d|2[0-3])) (\\*|([1-9]|[12]\\d|3[01])) (\\*|([1-9]|1[0-2])) (\\*|[0-6])$'
+        is_active:
+          type: boolean
+        pre_validation:
+          type: boolean
+        auto_retry:
+          type: boolean
+        max_retries:
+          type: integer
+          minimum: 0
+          maximum: 10
+        retry_delay_minutes:
+          type: integer
+          minimum: 5
+          maximum: 1440
+        notify_on_success:
+          type: boolean
+        notify_on_failure:
+          type: boolean
+        notification_channels:
+          type: array
+          items:
+            type: string
+            enum: [email, in_app, webhook, sms]
+
+    FilingScheduleResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        entity_id:
+          type: string
+          format: uuid
+        gstin:
+          type: string
+        return_type:
+          type: string
+        cron_expression:
+          type: string
+        financial_year:
+          type: string
+        period:
+          type: string
+        timezone:
+          type: string
+        is_active:
+          type: boolean
+        pre_validation:
+          type: boolean
+        auto_retry:
+          type: boolean
+        max_retries:
+          type: integer
+        retry_delay_minutes:
+          type: integer
+        notify_on_success:
+          type: boolean
+        notify_on_failure:
+          type: boolean
+        notification_channels:
+          type: array
+          items:
+            type: string
+        next_run_at:
+          type: string
+          format: date-time
+        last_run_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PaginatedFilingSchedules:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FilingScheduleResponse'
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total_pages:
+          type: integer
+
+    FilingJobResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        schedule_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending, validating, filing, success, failed, retrying]
+        message:
+          type: string
+
+    FilingJobDetailResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        schedule_id:
+          type: string
+          format: uuid
+        entity_id:
+          type: string
+          format: uuid
+        gstin:
+          type: string
+        return_type:
+          type: string
+        financial_year:
+          type: string
+        period:
+          type: string
+        status:
+          type: string
+          enum: [pending, validating, filing, success, failed, retrying]
+        attempt:
+          type: integer
+        max_retries:
+          type: integer
+        error_message:
+          type: string
+          nullable: true
+        validation_errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+              severity:
+                type: string
+                enum: [error, warning]
+        filing_data:
+          type: object
+          nullable: true
+        response_data:
+          type: object
+          nullable: true
+        acknowledgment_no:
+          type: string
+          nullable: true
+        scheduled_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    PaginatedFilingJobs:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FilingJobDetailResponse'
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total_pages:
+          type: integer
+
+    FilingReportResponse:
+      type: object
+      properties:
+        filing_job_id:
+          type: string
+          format: uuid
+        report_type:
+          type: string
+          enum: [summary, detailed, acknowledgment, validation]
+        generated_at:
+          type: string
+          format: date-time
+        file_size_bytes:
+          type: integer
+
+    EntityConsolidationCreate:
+      type: object
+      required:
+        - parent_entity_id
+        - name
+        - child_entities
+      properties:
+        parent_entity_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 255
+        child_entities:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 2
+        consolidation_rules:
+          type: object
+          properties:
+            aggregation_method:
+              type: string
+              enum: [sum, latest, weighted_average]
+              default: sum
+            conflict_resolution:
+              type: string
+              enum: [sum, latest, manual]
+              default: sum
+            gstr1_aggregation:
+              type: object
+              properties:
+                b2b:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+                b2c:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+                export:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+                cdn:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+            gstr3b_aggregation:
+              type: object
+              properties:
+                outward:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+                itc:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+                liability:
+                  type: string
+                  enum: [sum, latest]
+                  default: sum
+        is_active:
+          type: boolean
+          default: true
+
+    EntityConsolidationUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        child_entities:
+          type: array
+          items:
+            type: string
+            format: uuid
+          minItems: 2
+        consolidation_rules:
+          type: object
+        is_active:
+          type: boolean
+
+    EntityConsolidationResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        parent_entity_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        child_entities:
+          type: array
+          items:
+            type: string
+            format: uuid
+        consolidation_rules:
+          type: object
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    EntityConsolidationDetailResponse:
+      allOf:
+        - $ref: '#/components/schemas/EntityConsolidationResponse'
+        - type: object
+          properties:
+            parent_entity:
+              type: object
+              properties:
+                id:
+                  type: string
+                  format: uuid
+                name:
+                  type: string
+                gstin:
+                  type: string
+                pan:
+                  type: string
+            child_entities:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  gstin:
+                    type: string
+                  pan:
+                    type: string
+                  is_active:
+                    type: boolean
+
+    EntityConsolidationListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EntityConsolidationResponse'
+        total:
+          type: integer
+
+    ConsolidatedFilingRequest:
+      type: object
+      required:
+        - return_type
+        - financial_year
+        - period
+      properties:
+        return_type:
+          type: string
+          enum: [GSTR-1, GSTR-3B, GSTR-9]
+        financial_year:
+          type: string
+          pattern: '^\\d{4}-\\d{2}$'
+        period:
+          type: string
+        pre_validation:
+          type: boolean
+          default: true
+
+    ConsolidatedFilingJobResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        consolidation_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending, consolidating, validating, filing, success, failed]
+        message:
+          type: string
+
+    PaginatedConsolidatedFilings:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              consolidation_id:
+                type: string
+                format: uuid
+              parent_entity_id:
+                type: string
+                format: uuid
+              return_type:
+                type: string
+              financial_year:
+                type: string
+              period:
+                type: string
+              status:
+                type: string
+              total_entities:
+                type: integer
+              total_invoices:
+                type: integer
+              total_value:
+                type: number
+              total_gst:
+                type: number
+              status:
+                type: string
+              created_at:
+                type: string
+                format: date-time
+
+    PreFilingValidationRequest:
+      type: object
+      required:
+        - return_type
+        - financial_year
+        - period
+        - gstin
+        - data
+      properties:
+        return_type:
+          type: string
+          enum: [GSTR-1, GSTR-3B, GSTR-9]
+        financial_year:
+          type: string
+          pattern: '^\\d{4}-\\d{2}$'
+        period:
+          type: string
+        gstin:
+          type: string
+        data:
+          type: object
+          description: Filing data to validate
+
+    PreFilingValidationResponse:
+      type: object
+      properties:
+        is_valid:
+          type: boolean
+        total_errors:
+          type: integer
+        total_warnings:
+          type: integer
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+              severity:
+                type: string
+                enum: [error, warning]
+              suggestion:
+                type: string
+        warnings:
+          type: array
+          items:
+            type: object
+            properties:
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+              suggestion:
+                type: string
+        validation_summary:
+          type: object
+          properties:
+            total_invoices:
+              type: integer
+            total_value:
+              type: number
+            total_tax:
+              type: number
+            estimated_refund:
+              type: number
+              nullable: true
+
+    # Standard responses
+    responses:
+      Unauthorized:
+        description: Unauthorized
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: string
+      Forbidden:
+        description: Forbidden
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: string
+      NotFound:
+        description: Not found
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: string
+      BadRequest:
+        description: Bad request
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: string
+      Conflict:
+        description: Conflict
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: string
+      ValidationError:
+        description: Validation error
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      loc:
+                        type: array
+                        items:
+                          type: string
+                      msg:
+                        type: string
+                      type:
+                        type: string
+      ValidationErrorResponse:
+        description: Validation error
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                detail:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/ValidationError'

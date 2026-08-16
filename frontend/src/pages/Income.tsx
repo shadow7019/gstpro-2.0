@@ -1,15 +1,15 @@
 import { useState, useEffect } from 'react'
 import { PlusCircle, Trash2 } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card'
-import { Button } from '../components/ui/button'
-import { Input } from '../components/ui/input'
-import { Label } from '../components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import { Badge } from '../components/ui/badge'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Badge } from '@/components/ui/badge'
 import { toast } from 'sonner'
-import blink from '../blink/client'
-import { calculateGst, indianStates, formatCurrency, formatDate } from '../utils/gstCalculations'
+import blink from '@/blink/client'
+import { calculateGst, indianStates, formatCurrency, formatDate } from '@/utils/gstCalculation'
 
 interface Income {
   id: string
@@ -36,7 +36,7 @@ export default function Income() {
   const [income, setIncome] = useState<Income[]>([])
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [user, setUser] = useState<any>(null)
+  const [user, setUser] = useState<{ id: string } | null>(null)
   
   const [incomeForm, setIncomeForm] = useState({
     date: new Date().toISOString().split('T')[0],
@@ -49,7 +49,7 @@ export default function Income() {
   })
 
   useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state) => {
+    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: { id: string } | null }) => {
       setUser(state.user)
       if (state.user) {
         fetchIncome()
@@ -64,7 +64,7 @@ export default function Income() {
       const data = await blink.db.income.list({
         orderBy: { createdAt: 'desc' }
       })
-      setIncome(data)
+      setIncome(data as Income[])
     } catch (error) {
       console.error('Error fetching income:', error)
       toast.error('Failed to fetch income')
@@ -94,8 +94,7 @@ export default function Income() {
         baseAmount,
         incomeForm.userState,
         incomeForm.clientState || incomeForm.userState,
-        undefined, // No category for income, default 18%
-        true // isIncome
+        undefined // No category for income, default 18%
       )
       
       const incomeData = {
