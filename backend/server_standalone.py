@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Request
+from fastapi import Query, FastAPI, APIRouter, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
@@ -80,6 +80,7 @@ class Expense(BaseModel):
     category: ExpenseCategory
     base_amount: float
     vendor_name: str = ""
+    vendor_gstin: str = Field(default="", pattern="^([0-9A-Z]{15})?$")
     vendor_state: str = ""
     user_state: str = "Karnataka"
     gst_calculation: GSTCalculation
@@ -94,6 +95,7 @@ class ExpenseCreate(BaseModel):
     category: ExpenseCategory
     base_amount: float = Field(gt=0, le=1e14)
     vendor_name: str = ""
+    vendor_gstin: str = Field(default="", pattern="^([0-9A-Z]{15})?$")
     vendor_state: str = ""
     user_state: str = Field(default="Karnataka", min_length=1, max_length=80)
     invoice_number: Optional[str] = None
@@ -1371,6 +1373,24 @@ async def init_database():
             )
         ''')
 
+        columns = await db.execute_fetchall("PRAGMA table_info(expenses)")
+        if "vendor_gstin" not in {row[1] for row in columns}:
+            await db.execute("ALTER TABLE expenses ADD COLUMN vendor_gstin TEXT DEFAULT ''")
+        for table in ("expenses", "income", "business_entities", "gst_returns", "bank_transactions"):
+            for event, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+                resource = {"expenses": "expense", "business_entities": "entity"}.get(table, table)
+                action = {"INSERT": "create", "DELETE": "delete", "UPDATE": "update"}[event]
+                await db.execute(f"""
+                    CREATE TRIGGER IF NOT EXISTS audit_{table}_{action} AFTER {event} ON {table}
+                    BEGIN
+                      INSERT INTO audit_logs (id, entity_id, user_id, action, resource_type, resource_id,
+                                              old_values, new_values, timestamp)
+                      VALUES (lower(hex(randomblob(16))), 'local', 'local', '{action}', '{resource}', {ref}.id,
+                              { "json_object('id', OLD.id)" if event != "INSERT" else "NULL" },
+                              { "json_object('id', NEW.id)" if event != "DELETE" else "NULL" },
+                              strftime('%Y-%m-%dT%H:%M:%f','now'));
+                    END
+                """)
         await db.commit()
 
 # GST Calculation Logic
@@ -1457,13 +1477,13 @@ async def create_expense(expense_data: ExpenseCreate):
             await db.execute('''
                 INSERT INTO expenses 
                 (id, date, description, category, base_amount, vendor_name, vendor_state, user_state, 
-                 gst_calculation, invoice_number, is_gst_applicable, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 gst_calculation, invoice_number, is_gst_applicable, created_at, vendor_gstin)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 expense.id, expense.date.isoformat(), expense.description, expense.category.value,
                 expense.base_amount, expense.vendor_name, expense.vendor_state, expense.user_state,
                 json.dumps(expense.gst_calculation.dict()), expense.invoice_number,
-                expense.is_gst_applicable, expense.created_at.isoformat()
+                expense.is_gst_applicable, expense.created_at.isoformat(), expense.vendor_gstin
             ))
             await db.commit()
         
@@ -1493,6 +1513,7 @@ async def get_expenses():
                 category=ExpenseCategory(row[3]),
                 base_amount=row[4],
                 vendor_name=row[5] or "",
+                vendor_gstin=row[12] or "",
                 vendor_state=row[6] or "",
                 user_state=row[7] or "Karnataka",
                 gst_calculation=gst_calc,
@@ -2727,165 +2748,100 @@ async def mark_compliance_complete(event_id: str):
 # GSTR-2A/2B RECONCILIATION ENDPOINTS
 # ==========================================
 
+def parse_supplier_invoices(data):
+    invoices = []
+    try:
+        for supplier in data["b2b"]:
+            for inv in supplier["inv"]:
+                taxes = dict.fromkeys(("txval", "camt", "samt", "iamt"), 0.0)
+                for item in inv["itms"]:
+                    line = item.get("itm_det", item)
+                    for key in taxes:
+                        taxes[key] += float(line.get(key, 0))
+                invoices.append({
+                    "supplier_gstin": supplier["ctin"], "invoice_number": inv["inum"],
+                    "invoice_date": datetime.strptime(inv["idt"], "%d-%m-%Y").date().isoformat(),
+                    "invoice_value": float(inv["val"]), "taxable_value": taxes["txval"],
+                    "cgst": taxes["camt"], "sgst": taxes["samt"], "igst": taxes["iamt"],
+                    "total_tax": taxes["camt"] + taxes["samt"] + taxes["iamt"], "matched": False
+                })
+        json.dumps(invoices, allow_nan=False)
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid supplier invoice data") from exc
+    return invoices
+
+
 @api_router.post("/compliance/gstr2a/upload")
 async def upload_gstr2a(request: GSTR2AUploadRequest):
-    """Upload GSTR-2A JSON from GST portal"""
-    try:
-        # Parse GSTR-2A JSON
-        json_data = request.json_data
-        
-        # Save raw data
-        upload_id = str(uuid.uuid4())
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                INSERT INTO gstr2a_data (id, gstin, fp, financial_year, json_data, uploaded_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', (
-                upload_id, request.gstin, request.fp, request.financial_year,
-                json.dumps(json_data), datetime.utcnow().isoformat()
-            ))
-            await db.commit()
-        
-        # Parse invoices from GSTR-2A structure
-        invoices = []
-        if 'b2b' in json_data:
-            for supplier in json_data['b2b']:
-                supplier_gstin = supplier.get('ctin', '')
-                supplier_name = supplier.get('cfs', '')
-                for invoice in supplier.get('inv', []):
-                    inv_data = invoice.get('itms', [{}])[0]
-                    invoices.append(GSTR2AInvoice(
-                        supplier_gstin=supplier_gstin,
-                        supplier_name=supplier_name,
-                        invoice_number=invoice.get('inum', ''),
-                        invoice_date=datetime.strptime(invoice.get('idt', ''), '%d-%m-%Y').date() if invoice.get('idt') else date.today(),
-                        invoice_value=float(invoice.get('val', 0)),
-                        place_of_supply=invoice.get('pos', ''),
-                        reverse_charge=invoice.get('rchrg', 'N') == 'Y',
-                        invoice_type='B2B',
-                        rate=float(inv_data.get('rt', 0)),
-                        taxable_value=float(inv_data.get('txval', 0)),
-                        cgst=float(inv_data.get('camt', 0)),
-                        sgst=float(inv_data.get('samt', 0)),
-                        igst=float(inv_data.get('iamt', 0)),
-                        cess=float(inv_data.get('csamt', 0)),
-                        pos=invoice.get('pos', '')
-                    ))
-        
-        # Save parsed invoices
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            for inv in invoices:
-                await db.execute('''
-                    INSERT INTO gstr2a_invoices (id, gstin, fp, financial_year, supplier_gstin, supplier_name,
-                        invoice_number, invoice_date, invoice_value, place_of_supply, reverse_charge,
-                        invoice_type, rate, taxable_value, cgst, sgst, igst, cess, pos, matched)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (
-                    str(uuid.uuid4()), request.gstin, request.fp, request.financial_year,
-                    inv.supplier_gstin, inv.supplier_name, inv.invoice_number, inv.invoice_date.isoformat(),
-                    inv.invoice_value, inv.place_of_supply, inv.reverse_charge,
-                    inv.invoice_type, inv.rate, inv.taxable_value, inv.cgst, inv.sgst, inv.igst, inv.cess,
-                    inv.pos, inv.matched
-                ))
-            await db.commit()
-        
-        return {
-            "message": "GSTR-2A uploaded successfully",
-            "upload_id": upload_id,
-            "total_invoices": len(invoices),
-            "total_value": sum(i.invoice_value for i in invoices)
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+    invoices = parse_supplier_invoices(request.json_data)
+    key = str(uuid.uuid4())
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO gstr2a_data (id, gstin, fp, financial_year, json_data, uploaded_at)
+            VALUES (?,?,?,?,?,?)
+        """, (key, request.gstin, request.fp, request.financial_year,
+              json.dumps(request.json_data), datetime.utcnow().isoformat()))
+        await db.commit()
+    return {"upload_id": key, "total_invoices": len(invoices),
+            "total_value": sum(i["invoice_value"] for i in invoices)}
 
 
 @api_router.post("/compliance/gstr2b/upload")
 async def upload_gstr2b(request: GSTR2AUploadRequest):
-    """Upload GSTR-2B JSON from GST portal"""
+    totals = {"itc_eligible": 0.0, "itc_ineligible": 0.0}
     try:
-        upload_id = str(uuid.uuid4())
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                INSERT INTO gstr2b_data (id, gstin, fp, financial_year, json_data, uploaded_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-            ''', (
-                upload_id, request.gstin, request.fp, request.financial_year,
-                json.dumps(request.json_data), datetime.utcnow().isoformat()
-            ))
-            await db.commit()
-        
-        # Parse GSTR-2B for ITC eligibility
-        json_data = request.json_data
-        itc_eligible = 0.0
-        itc_ineligible = 0.0
-        
-        if 'b2b' in json_data:
-            for supplier in json_data['b2b']:
-                for invoice in supplier.get('inv', []):
-                    for item in invoice.get('itms', []):
-                        itc_amt = float(item.get('itc_avl', 0))
-                        itc_eligible += itc_amt
-                        # Check ineligible
-                        if item.get('itc_avl') == 'N':
-                            itc_ineligible += float(item.get('txval', 0)) * float(item.get('rt', 0)) / 100
-        
-        return {
-            "message": "GSTR-2B uploaded successfully",
-            "upload_id": upload_id,
-            "itc_eligible": itc_eligible,
-            "itc_ineligible": itc_ineligible
-        }
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+        for supplier in request.json_data["b2b"]:
+            for invoice in supplier["inv"]:
+                for item in invoice["itms"]:
+                    line = item.get("itm_det", item)
+                    flag = item.get("itc_avl", invoice.get("itcavl"))
+                    if flag in ("Y", "N"):
+                        tax = sum(float(line.get(k, 0)) for k in ("iamt", "camt", "samt", "csamt"))
+                        if not tax:
+                            tax = float(line["txval"]) * float(line["rt"]) / 100
+                        totals["itc_eligible" if flag == "Y" else "itc_ineligible"] += tax
+                    else:
+                        totals["itc_eligible"] += float(flag)
+        summary = json.dumps(totals, allow_nan=False)
+    except (AttributeError, TypeError, KeyError, ValueError, OverflowError) as exc:
+        raise HTTPException(422, "Invalid eligibility data") from exc
+    key = str(uuid.uuid4())
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("""
+            INSERT INTO gstr2b_data (id, gstin, fp, financial_year, json_data, summary, uploaded_at)
+            VALUES (?,?,?,?,?,?,?)
+        """, (key, request.gstin, request.fp, request.financial_year,
+              json.dumps(request.json_data), summary, datetime.utcnow().isoformat()))
+        await db.commit()
+    return {"upload_id": key, **totals}
 
 
 @api_router.post("/compliance/reconcile")
 async def run_reconciliation(gstin: str, fp: str, financial_year: str):
     """Run GSTR-2A/2B vs Purchase Register reconciliation"""
     try:
-        # Get GSTR-2A invoices
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            async with db.execute('''
-                SELECT * FROM gstr2a_invoices WHERE gstin = ? AND fp = ? AND financial_year = ?
-            ''', (gstin, fp, financial_year)) as cursor:
-                gstr2a_rows = await cursor.fetchall()
-            
-            # Get purchase invoices (expenses)
-            async with db.execute('''
-                SELECT * FROM expenses WHERE gstin = ? AND strftime('%m%Y', date) = ? AND financial_year = ?
-            ''', (gstin, fp, financial_year)) as cursor:
-                purchase_rows = await cursor.fetchall()
-        
-        # Build lookup maps
-        gstr2a_invoices = []
-        for row in gstr2a_rows:
-            gstr2a_invoices.append({
-                'id': row[0],
-                'supplier_gstin': row[4],
-                'invoice_number': row[6],
-                'invoice_date': row[7],
-                'invoice_value': row[8],
-                'taxable_value': row[12],
-                'cgst': row[13],
-                'sgst': row[14],
-                'igst': row[15],
-                'total_tax': row[13] + row[14] + row[15],
-                'matched': False
-            })
-        
+        async with aiosqlite.connect(DB_PATH) as db:
+            uploads = await db.execute_fetchall("""
+                SELECT json_data FROM gstr2a_data WHERE gstin=? AND fp=? AND financial_year=?
+                ORDER BY rowid DESC LIMIT 1
+            """, (gstin, fp, financial_year))
+            if not uploads:
+                raise HTTPException(404, "Upload a statement for this period first")
+            credits = await db.execute_fetchall("""
+                SELECT summary FROM gstr2b_data WHERE gstin=? AND fp=? AND financial_year=?
+                ORDER BY rowid DESC LIMIT 1
+            """, (gstin, fp, financial_year))
+            purchase_rows = await db.execute_fetchall("""
+                SELECT * FROM expenses WHERE strftime('%m%Y', date)=?
+            """, (fp,))
+        gstr2a_invoices = parse_supplier_invoices(json.loads(uploads[0][0]))
         purchase_invoices = []
         for row in purchase_rows:
             gst_calc = json.loads(row[8])
             purchase_invoices.append({
                 'id': row[0],
-                'vendor_gstin': row[5] or '',
-                'invoice_number': row[7] or '',
+                'vendor_gstin': row[12] or '',
+                'invoice_number': row[9] or '',
                 'date': row[1],
                 'taxable_value': gst_calc.get('base_amount', 0),
                 'cgst': gst_calc.get('cgst', 0),
@@ -2904,9 +2860,9 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
         for g2a in gstr2a_invoices:
             match_found = False
             for pur in purchase_invoices:
-                if not pur['matched'] and g2a['supplier_gstin'] == pur['vendor_gstin'] \
+                if not pur['matched'] and pur['vendor_gstin'] and pur['invoice_number'] and g2a['supplier_gstin'] == pur['vendor_gstin'] \
                    and g2a['invoice_number'] == pur['invoice_number'] \
-                   and abs(g2a['invoice_value'] - pur['invoice_value']) < 1.0:
+                   and abs(g2a['invoice_value'] - pur['invoice_value']) < 0.005:
                     match_found = True
                     pur['matched'] = True
                     g2a['matched'] = True
@@ -2934,6 +2890,8 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
         result_id = str(uuid.uuid4())
         result = ReconciliationResult(
             period=fp,
+            itc_available_gstr2b=json.loads(credits[0][0])["itc_eligible"] if credits and credits[0][0] else 0,
+            itc_claimed_purchase=sum(p["total_tax"] for p in purchase_invoices),
             total_gstr2a_invoices=len(gstr2a_invoices),
             total_purchase_invoices=len(purchase_invoices),
             matched_count=len(matched),
@@ -3535,81 +3493,37 @@ async def get_reconciliation_matches(entity_id: str):
 # AUDIT TRAIL ENDPOINTS
 # ==========================================
 
-async def log_audit(
-    entity_id: str, user_id: str, action: str, resource_type: str,
-    resource_id: str, old_values: dict = None, new_values: dict = None,
-    request: Request = None
-):
-    """Log audit entry"""
-    ip = request.client.host if request else None
-    ua = request.headers.get('user-agent') if request else None
-    
-    log = AuditLog(
-        entity_id=entity_id,
-        user_id=user_id,
-        action=action,
-        resource_type=resource_type,
-        resource_id=resource_id,
-        old_values=old_values,
-        new_values=new_values,
-        ip_address=ip,
-        user_agent=ua
-    )
-    
-    async with aiosqlite.connect(str(DB_PATH)) as db:
-        await db.execute('''
-            INSERT INTO audit_logs (id, entity_id, user_id, action, resource_type, resource_id,
-                old_values, new_values, ip_address, user_agent, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            log.id, log.entity_id, log.user_id, log.action, log.resource_type, log.resource_id,
-            json.dumps(log.old_values) if log.old_values else None,
-            json.dumps(log.new_values) if log.new_values else None,
-            log.ip_address, log.user_agent, log.timestamp.isoformat()
-        ))
-        await db.commit()
-
-
 @api_router.get("/compliance/audit-logs")
-async def get_audit_logs(entity_id: str, resource_type: str = None, limit: int = 100):
-    """Get audit logs"""
-    try:
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            if resource_type:
-                async with db.execute('''
-                    SELECT * FROM audit_logs 
-                    WHERE entity_id = ? AND resource_type = ?
-                    ORDER BY timestamp DESC LIMIT ?
-                ''', (entity_id, resource_type, limit)) as cursor:
-                    rows = await cursor.fetchall()
-            else:
-                async with db.execute('''
-                    SELECT * FROM audit_logs 
-                    WHERE entity_id = ?
-                    ORDER BY timestamp DESC LIMIT ?
-                ''', (entity_id, limit)) as cursor:
-                    rows = await cursor.fetchall()
-        
-        logs = []
-        for row in rows:
-            logs.append({
-                'id': row[0], 'entity_id': row[1], 'user_id': row[2], 'action': row[3],
-                'resource_type': row[4], 'resource_id': row[5],
-                'old_values': json.loads(row[6]) if row[6] else None,
-                'new_values': json.loads(row[7]) if row[7] else None,
-                'ip_address': row[8], 'user_agent': row[9], 'timestamp': row[10]
-            })
-        return logs
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+async def get_audit_logs(entity_id: str, resource_type: str = None, action: str = None,
+                         user_id: str = None, date_from: date = None, date_to: date = None,
+                         search: str = None, page: int = Query(None, ge=1, le=1000000),
+                         limit: int = Query(100, ge=1, le=1000)):
+    filters = ["entity_id=?"]
+    values = [entity_id]
+    for column, value in (("resource_type", resource_type), ("action", action), ("user_id", user_id)):
+        if value:
+            filters.append(column + "=?")
+            values.append(value)
+    for op, day in ((">=", date_from), ("<=", date_to)):
+        if day:
+            filters.append("date(timestamp)" + op + "?")
+            values.append(day.isoformat())
+    if search:
+        filters.append("instr(lower(resource_id || ' ' || resource_type || ' ' || action), lower(?))>0")
+        values.append(search)
+    where = " AND ".join(filters)
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        total = (await db.execute_fetchall("SELECT COUNT(*) FROM audit_logs WHERE " + where, values))[0][0]
+        rows = await db.execute_fetchall("SELECT * FROM audit_logs WHERE " + where +
+            " ORDER BY timestamp DESC, rowid DESC LIMIT ? OFFSET ?", values + [limit, ((page or 1)-1)*limit])
+    logs = [dict(row) for row in rows]
+    for log in logs:
+        for key in ("old_values", "new_values"):
+            if log[key]:
+                log[key] = json.loads(log[key])
+    return {"logs": logs, "total": total} if page else logs
 
-
-# ==========================================
-# ITC REVERSAL ENGINE ENDPOINTS
-# ==========================================
 
 @api_router.post("/compliance/itc-reversal/calculate")
 async def calculate_itc_reversal(record: ITCReversalRecord):
@@ -3653,7 +3567,7 @@ async def calculate_itc_reversal(record: ITCReversalRecord):
                     asset_type, asset_value, gst_paid, useful_life_months, months_used,
                     itc_reversed_cgst, itc_reversed_sgst, itc_reversed_igst, itc_reversed_cess,
                     total_itc_reversed, reversal_date, reason, calculated_at, reviewed, reviewed_by, reviewed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 record_id, record.entity_id, record.rule.value, record.financial_year, record.period,
                 record.supplier_gstin, record.invoice_number, record.invoice_date.isoformat() if record.invoice_date else None,

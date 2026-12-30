@@ -24,7 +24,7 @@ function ledger(path: 'expenses' | 'income') {
     create(row: Row) {
       return request(path, 'POST', {
         date: row.date, description: row.description, category: row.category,
-        base_amount: row.baseAmount, user_state: row.userState, invoice_number: row.invoiceNumber,
+        vendor_gstin: row.vendorGstin, base_amount: row.baseAmount, user_state: row.userState, invoice_number: row.invoiceNumber,
         [party + '_name']: row[party + 'Name'], [party + '_state']: row[party + 'State']
       })
     },

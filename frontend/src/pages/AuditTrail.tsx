@@ -77,15 +77,11 @@ export default function AuditTrail() {
   useEffect(() => {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
-      if (state.user) {
-      }
     })
     return unsubscribe
   }, [])
 
-  useEffect(() => {
-    if (user?.id) fetchLogs()
-  }, [user?.id])
+
 
   const fetchLogs = async () => {
     setLoading(true)
@@ -105,7 +101,7 @@ export default function AuditTrail() {
       if (response.ok) {
         const data = await response.json()
         setLogs(data.logs || data)
-        setTotalCount(data.total || data.length)
+        setTotalCount(data.total ?? data.length)
       }
     } catch (error) {
       console.error('Error fetching audit logs:', error)
@@ -118,8 +114,8 @@ export default function AuditTrail() {
 
 
   useEffect(() => {
-    fetchLogs()
-  }, [page, pageSize, filterAction, filterResource, filterUser, dateFrom, dateTo, searchTerm, user?.id])
+    if (user?.id) fetchLogs()
+  }, [user?.id, page, pageSize, filterAction, filterResource, filterUser, dateFrom, dateTo, searchTerm, user?.id])
 
   const downloadLogs = () => {
     const csv = [
@@ -273,7 +269,6 @@ export default function AuditTrail() {
               setDateTo('')
               setSearchTerm('')
               setPage(1)
-              fetchLogs()
             }}>
               <RefreshCw className="h-4 w-4 mr-2" />
               Clear Filters
@@ -346,7 +341,7 @@ export default function AuditTrail() {
             Audit Logs
           </CardTitle>
           <div className="flex items-center gap-2">
-            <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(parseInt(v)); setPage(1); fetchLogs(); }}>
+            <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(parseInt(v)); setPage(1); }}>
               <SelectTrigger className="w-[120px]"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="25">25 per page</SelectItem>

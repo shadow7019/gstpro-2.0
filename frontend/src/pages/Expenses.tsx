@@ -44,7 +44,7 @@ export default function Expenses() {
     description: '',
     category: '',
     baseAmount: '',
-    vendorName: '',
+    vendorGstin: '', vendorName: '',
     vendorState: '',
     userState: 'Karnataka',
     invoiceNumber: ''
@@ -107,6 +107,7 @@ export default function Expenses() {
         category: expenseForm.category,
         baseAmount: baseAmount,
         vendorName: expenseForm.vendorName,
+        vendorGstin: expenseForm.vendorGstin,
         vendorState: expenseForm.vendorState || expenseForm.userState,
         userState: expenseForm.userState,
         invoiceNumber: expenseForm.invoiceNumber,
@@ -128,7 +129,7 @@ export default function Expenses() {
         description: '',
         category: '',
         baseAmount: '',
-        vendorName: '',
+        vendorGstin: '', vendorName: '',
         vendorState: '',
         userState: 'Karnataka',
         invoiceNumber: ''
@@ -283,6 +284,11 @@ export default function Expenses() {
             </div>
             
             <div>
+              <Label htmlFor="vendor-gstin">Vendor GSTIN for reconciliation</Label>
+              <Input id="vendor-gstin" value={expenseForm.vendorGstin} pattern="[0-9A-Z]{15}" maxLength={15}
+                onChange={e => setExpenseForm({...expenseForm, vendorGstin: e.target.value.trim().toUpperCase()})} />
+            </div>
+            <div className="space-y-2">
               <Label htmlFor="invoice">Invoice Number</Label>
               <Input
                 id="invoice"

@@ -368,3 +368,22 @@ def test_draft_review_and_entity_lifecycle(client):
     assert client.post(f"/api/reviews/{key}/run").status_code == 404
     assert client.delete(entities + "/" + entity).is_success
     assert client.get(entities).json() == []
+
+
+def test_supplier_reconciliation_and_audit(client):
+    supplier = "29ABCDE1234F1Z1"
+    expense = dict(date="2026-04-02", description="Device", base_amount=100,
+                   category="equipment", vendor_gstin=supplier, invoice_number="A1")
+    assert client.post("/api/expenses", json=expense).is_success
+    logs = client.get("/api/compliance/audit-logs?entity_id=local&resource_type=expense&page=1").json()
+    assert logs["total"] == 1 and logs["logs"][0]["action"] == "create"
+    period = dict(gstin="29ABCDE1234G1Z1", fp="042026", financial_year="2026-27")
+    items = [{"itc_avl": flag, "itm_det": {"txval": 50, "camt": 4.5, "samt": 4.5}} for flag in "YN"]
+    invoice = dict(inum="A1", idt="02-04-2026", val=118, itms=items)
+    upload = dict(period, json_data={"b2b": [{"ctin": supplier, "inv": [invoice]}]})
+    for kind in ["gstr2a", "gstr2b"]:
+        assert client.post(f"/api/compliance/{kind}/upload", json=upload).is_success
+    result = client.post("/api/compliance/reconcile", params=period).json()
+    assert result["matched_count"] == 1
+    assert result["itc_available_gstr2b"] == 9
+    assert not result["discrepancies"]

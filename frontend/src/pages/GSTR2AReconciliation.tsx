@@ -84,12 +84,12 @@ export default function GSTR2AReconciliation() {
   }, [])
 
   useEffect(() => {
-    if (user?.id) fetchHistory()
-  }, [user?.id])
+    if (user?.id && uploadForm.gstin.length === 15) fetchHistory()
+  }, [user?.id, uploadForm.gstin])
 
   const fetchHistory = async () => {
     try {
-      const response = await fetch(`/api/compliance/reconciliation/history?gstin=${user?.gstin}`)
+      const response = await fetch(`/api/compliance/reconciliation/history?gstin=${uploadForm.gstin}`)
       if (response.ok) {
         const data = await response.json()
         setHistory(data)
@@ -181,9 +181,9 @@ export default function GSTR2AReconciliation() {
   }
 
   const fetchReconciliation = async () => {
-    if (!user?.gstin) return
+    if (!uploadForm.gstin) return
     try {
-      const response = await fetch(`/api/compliance/reconcile?gstin=${user.gstin}&fp=${uploadForm.fp}&financial_year=${uploadForm.financial_year}`, {
+      const response = await fetch(`/api/compliance/reconcile?gstin=${uploadForm.gstin}&fp=${uploadForm.fp}&financial_year=${uploadForm.financial_year}`, {
         method: 'POST'
       })
       if (response.ok) {
@@ -196,21 +196,14 @@ export default function GSTR2AReconciliation() {
   }
 
   const runReconciliation = async () => {
-    if (!user?.gstin) {
-      toast.error('Please sign in')
+    if (!uploadForm.gstin) {
+      toast.error('Enter a GSTIN on the upload tab')
       return
     }
     setLoading(true)
     try {
-      const response = await fetch('/api/compliance/reconcile', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          gstin: user.gstin,
-          fp: uploadForm.fp,
-          financial_year: uploadForm.financial_year
-        }),
-      })
+      const params = new URLSearchParams({ gstin: uploadForm.gstin, fp: uploadForm.fp, financial_year: uploadForm.financial_year })
+      const response = await fetch('/api/compliance/reconcile?' + params, { method: 'POST' })
       if (!response.ok) throw new Error('Reconciliation failed')
       const data = await response.json()
       setReconciliation(data)
