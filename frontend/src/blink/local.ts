@@ -45,6 +45,5 @@ export const localClient = {
     expenses: ledger('expenses'),
     income: ledger('income'),
     taxConsultations: { list: () => request('tax-advice/history') },
-    itrFilings: { list: () => request('compliance/itr/filings') }
   }
 }

@@ -14,6 +14,7 @@ def client(tmp_path, monkeypatch):
 
 class TestRootEndpoint:
     def test_root_returns_message(self, client):
+        assert client.get("/api").status_code == 200
         response = client.get("/api/")
         assert response.status_code == 200
         data = response.json()

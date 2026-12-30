@@ -49,7 +49,7 @@ export function calculateGst(
   category?: string
 ): GSTCalculation {
   const gstRate = category ? getGstRateForCategory(category) : 18
-  const isInterstate = userState.toLowerCase() !== vendorState.toLowerCase()
+  const isInterstate = userState.trim().toLowerCase() !== (vendorState.trim() || userState.trim()).toLowerCase()
   
   if (gstRate === 0) {
     return {

@@ -1,29 +1,30 @@
-import { useState, useEffect } from 'react'
+import { lazy, Suspense, useState, useEffect } from 'react'
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import blink from './blink/client'
-import Dashboard from './pages/Dashboard'
-import Expenses from './pages/Expenses'
-import Income from './pages/Income'
-import TaxAdvisor from './pages/TaxAdvisor'
-import Reports from './pages/Reports'
-import ITRFiling from './pages/ITRFiling'
-import GSTReturns from './pages/GSTReturns'
-import TDSReturns from './pages/TDSReturns'
-import ComplianceCalendar from './pages/ComplianceCalendar'
-import GSTR2AReconciliation from './pages/GSTR2AReconciliation'
-import EInvoicing from './pages/EInvoicing'
-import EWayBills from './pages/EWayBills'
-import DocumentAttachments from './pages/DocumentAttachments'
-import EntityManagement from './pages/EntityManagement'
-import BankReconciliation from './pages/BankReconciliation'
-import AuditTrail from './pages/AuditTrail'
-import ITCReversal from './pages/ITCReversal'
-import RefundTracking from './pages/RefundTracking'
-import LUTBond from './pages/LUTBond'
-import ImportExport from './pages/ImportExport'
 import Layout from './components/layout'
 import LoadingScreen from './components/LoadingScreen'
+
+const Dashboard = lazy(() => import('./pages/Dashboard'))
+const Expenses = lazy(() => import('./pages/Expenses'))
+const Income = lazy(() => import('./pages/Income'))
+const TaxAdvisor = lazy(() => import('./pages/TaxAdvisor'))
+const Reports = lazy(() => import('./pages/Reports'))
+const ITRFiling = lazy(() => import('./pages/ITRFiling'))
+const GSTReturns = lazy(() => import('./pages/GSTReturns'))
+const TDSReturns = lazy(() => import('./pages/TDSReturns'))
+const ComplianceCalendar = lazy(() => import('./pages/ComplianceCalendar'))
+const GSTR2AReconciliation = lazy(() => import('./pages/GSTR2AReconciliation'))
+const EInvoicing = lazy(() => import('./pages/EInvoicing'))
+const EWayBills = lazy(() => import('./pages/EWayBills'))
+const DocumentAttachments = lazy(() => import('./pages/DocumentAttachments'))
+const EntityManagement = lazy(() => import('./pages/EntityManagement'))
+const BankReconciliation = lazy(() => import('./pages/BankReconciliation'))
+const AuditTrail = lazy(() => import('./pages/AuditTrail'))
+const ITCReversal = lazy(() => import('./pages/ITCReversal'))
+const RefundTracking = lazy(() => import('./pages/RefundTracking'))
+const LUTBond = lazy(() => import('./pages/LUTBond'))
+const ImportExport = lazy(() => import('./pages/ImportExport'))
 
 function App() {
   const [user, setUser] = useState<any>(null)
@@ -70,6 +71,7 @@ function App() {
       <div className="min-h-screen bg-gray-50">
         <Toaster position="top-right" />
         <Layout user={user}>
+          <Suspense fallback={<LoadingScreen />}>
           <Routes>
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
@@ -94,6 +96,7 @@ function App() {
             <Route path="/compliance/lut-bond" element={<LUTBond />} />
             <Route path="/compliance/import-export" element={<ImportExport />} />
           </Routes>
+          </Suspense>
         </Layout>
       </div>
     </Router>

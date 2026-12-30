@@ -1,4 +1,4 @@
-import httpx as requests
+import httpx
 import sys
 import json
 from datetime import datetime, date
@@ -24,11 +24,11 @@ class GSTAPITester:
         
         try:
             if method == 'GET':
-                response = requests.get(url, headers=headers, timeout=10)
+                response = httpx.get(url, headers=headers, timeout=10)
             elif method == 'POST':
-                response = requests.post(url, json=data, headers=headers, timeout=10)
+                response = httpx.post(url, json=data, headers=headers, timeout=10)
             elif method == 'DELETE':
-                response = requests.delete(url, headers=headers, timeout=10)
+                response = httpx.delete(url, headers=headers, timeout=10)
 
             success = response.status_code == expected_status
             if success:
@@ -363,4 +363,5 @@ def main():
         return 1
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main())

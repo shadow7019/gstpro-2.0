@@ -1454,6 +1454,7 @@ def calculate_gst(base_amount: float, user_state: str, vendor_state: str, catego
         )
 
 # API Routes
+@app.get("/api", include_in_schema=False)
 @api_router.get("/")
 async def root():
     return {"message": "GST Automation Platform API"}
@@ -3967,7 +3968,7 @@ app.add_middleware(CORSMiddleware, allow_origins=list(allowed_origins),
 @app.middleware("http")
 async def local_requests(request: Request, call_next):
     origin = request.headers.get("origin")
-    if origin and origin not in allowed_origins:
+    if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin not in allowed_origins):
         return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -3979,6 +3980,10 @@ async def local_requests(request: Request, call_next):
 
 dist = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "frontend" / "dist"
 if (dist / "index.html").is_file():
+    @app.get("/favicon.svg", include_in_schema=False)
+    async def favicon():
+        return FileResponse(dist / "favicon.svg")
+
     app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
