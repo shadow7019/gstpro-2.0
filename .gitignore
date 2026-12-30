@@ -90,3 +90,4 @@ backend/build/
 *.db-journal
 accounts.json
 *.snapshot
+*.gstenc
