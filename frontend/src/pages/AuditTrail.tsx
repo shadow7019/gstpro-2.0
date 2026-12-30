@@ -81,11 +81,14 @@ export default function AuditTrail() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchLogs()
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchLogs()
+  }, [user?.id])
 
   const fetchLogs = async () => {
     setLoading(true)
@@ -409,13 +412,13 @@ export default function AuditTrail() {
                       <TableCell>
                         <div className="flex items-center gap-2">
                           {log.old_values && (
-                            <Button variant="ghost" size="sm" onClick={() => toast.info('Old values modal not implemented')}>
+                            <Button variant="ghost" size="sm" onClick={() => window.alert(JSON.stringify(log.old_values, null, 2))}>
                               <Eye className="h-3 w-3 mr-1" />
                               Old
                             </Button>
                           )}
                           {log.new_values && (
-                            <Button variant="ghost" size="sm" onClick={() => toast.info('New values modal not implemented')}>
+                            <Button variant="ghost" size="sm" onClick={() => window.alert(JSON.stringify(log.new_values, null, 2))}>
                               <Eye className="h-3 w-3 mr-1" />
                               New
                             </Button>

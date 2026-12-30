@@ -185,7 +185,7 @@ export default function EntityManagement() {
       if (!response.ok) throw new Error('Failed to invite CA')
       
       const data = await response.json()
-      toast.success('CA invited successfully!')
+      toast.success('Invitation saved locally. No email was sent.')
       fetchAccess()
       setAccessForm({
         ca_user_id: '',

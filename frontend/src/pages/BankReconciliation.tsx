@@ -94,12 +94,15 @@ export default function BankReconciliation() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchAccounts()
         setAccountForm(prev => ({ ...prev, entity_id: state.user.id || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchAccounts()
+  }, [user?.id])
 
   const fetchAccounts = async () => {
     try {

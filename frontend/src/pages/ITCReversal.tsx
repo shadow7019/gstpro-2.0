@@ -101,12 +101,15 @@ export default function ITCReversal() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchRecords()
         setFormData(prev => ({ ...prev, entity_id: state.user.id || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchRecords()
+  }, [user?.id])
 
   const fetchRecords = async () => {
     try {
@@ -120,16 +123,7 @@ export default function ITCReversal() {
     }
   }
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchRecords()
-        setFormData(prev => ({ ...prev, entity_id: state.user.id || '' }))
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   const handleCalculate = async () => {
     if (!formData.entity_id || !formData.rule || !formData.financial_year) {

@@ -99,12 +99,15 @@ export default function GSTR2AReconciliation() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchHistory()
         setUploadForm(prev => ({ ...prev, gstin: state.user.gstin || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchHistory()
+  }, [user?.id])
 
   const fetchHistory = async () => {
     try {

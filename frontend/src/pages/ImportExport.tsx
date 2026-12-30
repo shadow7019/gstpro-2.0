@@ -83,12 +83,15 @@ export default function ImportExport() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchJobs()
         setImportForm(prev => ({ ...prev, entity_id: state.user.id || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchJobs()
+  }, [user?.id])
 
   const fetchJobs = async () => {
     try {

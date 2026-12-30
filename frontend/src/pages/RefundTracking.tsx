@@ -85,12 +85,15 @@ export default function RefundTracking() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchApplications()
         setFormData(prev => ({ ...prev, entity_id: state.user.id || '', gstin: state.user.gstin || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchApplications()
+  }, [user?.id])
 
   const fetchApplications = async () => {
     try {
@@ -125,7 +128,7 @@ export default function RefundTracking() {
       if (!response.ok) throw new Error('Application failed')
       
       const data = await response.json()
-      toast.success(`Refund application submitted! ARN: ${data.arn}`)
+      toast.success('Refund draft saved locally. No application was submitted.')
       fetchApplications()
       setFormData({
         entity_id: user?.id || '',
@@ -183,7 +186,7 @@ export default function RefundTracking() {
         <TabsList>
           <TabsTrigger value="apply">
             <Plus className="h-4 w-4 mr-2" />
-            Apply for Refund
+            Save Refund Draft
           </TabsTrigger>
           <TabsTrigger value="track">
             <FileText className="h-4 w-4 mr-2" />

@@ -141,7 +141,6 @@ export default function EInvoicing() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchRecords()
         setFormData(prev => ({ 
           ...prev, 
           gstin: state.user.gstin || '',
@@ -156,6 +155,10 @@ export default function EInvoicing() {
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchRecords()
+  }, [user?.id])
 
   const fetchRecords = async () => {
     try {
@@ -309,7 +312,7 @@ export default function EInvoicing() {
         }),
       })
       
-      if (!response.ok) throw new Error('IRN generation failed')
+      if (!response.ok) throw new Error('Government registration unavailable. No document was issued.')
       
       const data = await response.json()
       setGeneratedIRN(data)

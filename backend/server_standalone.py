@@ -16,8 +16,6 @@ from enum import Enum
 import json
 import sys
 import base64
-import hashlib
-import random
 import csv
 import io
 import re
@@ -680,6 +678,17 @@ class EWayBillRecord(BaseModel):
 # ==========================================
 # DOCUMENT ATTACHMENT MODELS
 # ==========================================
+
+class AttachmentUpload(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    transaction_type: str = Field(pattern="^(expense|income|gstr1|gstr3b|gstr9|tds|itr|ewaybill|einvoice)$")
+    transaction_id: str = Field(min_length=1, max_length=128)
+    file_name: str = Field(min_length=1, max_length=255)
+    file_type: str
+    file_data: str = Field(max_length=14_000_200)
+    description: Optional[str] = Field(None, max_length=2000)
+    uploaded_by: str = Field(min_length=1, max_length=128)
+
 
 class DocumentAttachment(BaseModel):
     """Document attachment linked to transaction"""
@@ -3004,62 +3013,7 @@ async def get_reconciliation_history(gstin: str, financial_year: str = None):
 
 @api_router.post("/compliance/einvoice/generate-irn")
 async def generate_irn(request: IRNGenerationRequest):
-    """Generate IRN via NIC E-Invoice API"""
-    try:
-        # In production, this would call NIC API
-        # For now, generate mock IRN
-        irn_hash = hashlib.sha256(
-            f"{request.invoice_data.supp_gstin}{request.invoice_data.doc_num}{request.invoice_data.doc_date}".encode()
-        ).hexdigest()[:64]
-        
-        irn = f"IRN{irn_hash[:10].upper()}"
-        ack_no = f"ACK{datetime.now().strftime('%Y%m%d')}{random.randint(10000, 99999)}"
-        ack_date = datetime.now().strftime('%Y-%m-%d')
-        
-        # Mock signed invoice and QR code
-        signed_invoice = base64.b64encode(json.dumps(request.invoice_data.dict()).encode()).decode()
-        signed_qr_code = base64.b64encode(f"{irn}|{ack_no}|{ack_date}".encode()).decode()
-        
-        # Save IRN record
-        record = IRNRecord(
-            irn=irn,
-            ack_no=ack_no,
-            ack_date=ack_date,
-            gstin=request.gstin,
-            invoice_number=request.invoice_data.doc_num,
-            invoice_date=datetime.strptime(request.invoice_data.doc_date, '%d/%m/%Y').date() if request.invoice_data.doc_date else date.today(),
-            invoice_value=request.invoice_data.tot_inv_val,
-            signed_invoice=signed_invoice,
-            signed_qr_code=signed_qr_code,
-            status='generated'
-        )
-        
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                INSERT INTO irn_records (id, irn, ack_no, ack_date, gstin, invoice_number, invoice_date,
-                    invoice_value, signed_invoice, signed_qr_code, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                record.id, record.irn, record.ack_no, record.ack_date, record.gstin,
-                record.invoice_number, record.invoice_date.isoformat(),
-                record.invoice_value, record.signed_invoice, record.signed_qr_code,
-                record.status, datetime.utcnow().isoformat()
-            ))
-            await db.commit()
-        
-        return IRNResponse(
-            irn=irn,
-            signed_invoice=signed_invoice,
-            signed_qr_code=signed_qr_code,
-            ack_no=ack_no,
-            ack_date=ack_date,
-            status='generated'
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+    raise HTTPException(503, "Government registration unavailable. No document was issued.")
 
 
 @api_router.get("/compliance/einvoice/irns")
@@ -3103,66 +3057,7 @@ async def get_irn_records(gstin: str, financial_year: str = None):
 
 @api_router.post("/compliance/ewaybill/generate")
 async def generate_ewaybill(request: EWayBillRequest):
-    """Generate E-Way Bill via NIC API"""
-    try:
-        # Mock E-Way Bill generation
-        eway_bill_no = f"EWB{datetime.now().strftime('%Y%m%d')}{random.randint(100000, 999999)}"
-        eway_bill_date = datetime.now().strftime('%d/%m/%Y')
-        
-        # Calculate validity (1 day per 100km)
-        validity_days = max(1, int(request.ewaybill_data.distance / 100) + 1)
-        valid_upto = (datetime.now() + timedelta(days=validity_days)).strftime('%d/%m/%Y')
-        
-        # Generate QR code data
-        qr_data = f"{eway_bill_no}|{request.ewaybill_data.from_gstin}|{request.ewaybill_data.to_gstin}|{request.ewaybill_data.tot_inv_val}"
-        qr_code = base64.b64encode(qr_data.encode()).decode()
-        
-        # Save record
-        record = EWayBillRecord(
-            eway_bill_no=eway_bill_no,
-            eway_bill_date=datetime.now().date(),
-            valid_upto=(datetime.now() + timedelta(days=validity_days)).date(),
-            gstin=request.gstin,
-            doc_type=request.ewaybill_data.doc_type,
-            doc_num=request.ewaybill_data.doc_num,
-            doc_date=datetime.strptime(request.ewaybill_data.doc_date, '%d/%m/%Y').date() if request.ewaybill_data.doc_date else date.today(),
-            from_gstin=request.ewaybill_data.from_gstin,
-            to_gstin=request.ewaybill_data.to_gstin,
-            vehicle_no=request.ewaybill_data.vehicle_no,
-            distance=request.ewaybill_data.distance,
-            tot_inv_val=request.ewaybill_data.tot_inv_val,
-            status='generated',
-            qr_code=qr_code
-        )
-        
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                INSERT INTO ewaybill_records (id, eway_bill_no, eway_bill_date, valid_upto, gstin,
-                    doc_type, doc_num, doc_date, from_gstin, to_gstin, vehicle_no,
-                    distance, tot_inv_val, status, qr_code, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                record.id, record.eway_bill_no, record.eway_bill_date.isoformat(),
-                record.valid_upto.isoformat(), record.gstin, record.doc_type,
-                record.doc_num, record.doc_date.isoformat(), record.from_gstin,
-                record.to_gstin, record.vehicle_no, record.distance,
-                record.tot_inv_val, record.status, record.qr_code,
-                datetime.utcnow().isoformat()
-            ))
-            await db.commit()
-        
-        return EWayBillResponse(
-            eway_bill_no=eway_bill_no,
-            eway_bill_date=eway_bill_date,
-            valid_upto=valid_upto,
-            status='generated',
-            qr_code=qr_code
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+    raise HTTPException(503, "Government registration unavailable. No document was issued.")
 
 
 @api_router.get("/compliance/ewaybill/records")
@@ -3208,30 +3103,21 @@ async def get_ewaybill_records(gstin: str, financial_year: str = None):
 # ==========================================
 
 @api_router.post("/compliance/attachments/upload")
-async def upload_attachment(
-    transaction_type: str,
-    transaction_id: str,
-    file_name: str,
-    file_type: str,
-    file_data: str,  # base64
-    description: str = None,
-    uploaded_by: str = None
-):
-    """Upload document attachment"""
+async def upload_attachment(payload: AttachmentUpload):
+    allowed = {"application/pdf", "image/jpeg", "image/png", "application/json",
+               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+    if payload.file_type not in allowed:
+        raise HTTPException(415, "Unsupported document type")
+    encoded = payload.file_data.removeprefix(f"data:{payload.file_type};base64,")
     try:
-        file_size = len(base64.b64decode(file_data))
-        
-        attachment = DocumentAttachment(
-            transaction_type=transaction_type,
-            transaction_id=transaction_id,
-            file_name=file_name,
-            file_type=file_type,
-            file_size=file_size,
-            file_data=file_data,
-            description=description,
-            uploaded_by=uploaded_by
-        )
-        
+        size = len(base64.b64decode(encoded, validate=True))
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid base64 document") from exc
+    if not size or size > 10 * 1024 * 1024:
+        raise HTTPException(413, "Expected a nonempty file up to 10 MiB")
+    attachment = DocumentAttachment(**payload.model_dump(exclude={"file_data"}),
+                                    file_size=size, file_data=encoded)
+    try:
         async with aiosqlite.connect(str(DB_PATH)) as db:
             await db.execute('''
                 INSERT INTO document_attachments (id, transaction_type, transaction_id,
@@ -3253,6 +3139,43 @@ async def upload_attachment(
         raise HTTPException(500, "Unable to process request") from exc
 
 
+@api_router.get("/compliance/attachments/list")
+async def list_documents(user_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        rows = await db.execute_fetchall("""
+            SELECT id, transaction_type, transaction_id, file_name, file_type, file_size,
+                   description, uploaded_at, uploaded_by FROM document_attachments
+            WHERE uploaded_by=? ORDER BY uploaded_at DESC
+        """, (user_id,))
+        return [dict(row) for row in rows]
+
+
+@api_router.get("/compliance/attachments/{attachment_id}")
+async def read_document(attachment_id: str, user_id: str):
+    from fastapi import Response
+    async with aiosqlite.connect(DB_PATH) as db:
+        rows = await db.execute_fetchall(
+            "SELECT file_data, file_type FROM document_attachments WHERE id=? AND uploaded_by=?",
+            (attachment_id, user_id))
+    if not rows:
+        raise HTTPException(404, "Document not found")
+    encoded, mime = rows[0]
+    return Response(base64.b64decode(encoded), media_type=mime,
+                    headers={"Content-Disposition": "attachment", "Content-Security-Policy": "sandbox"})
+
+
+@api_router.delete("/compliance/attachments/{attachment_id}")
+async def delete_document(attachment_id: str, user_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute("DELETE FROM document_attachments WHERE id=? AND uploaded_by=?",
+                                  (attachment_id, user_id))
+        if not cursor.rowcount:
+            raise HTTPException(404, "Document not found")
+        await db.commit()
+    return {"message": "Document removed"}
+
+
 @api_router.get("/compliance/attachments/{transaction_type}/{transaction_id}")
 async def get_attachments(transaction_type: str, transaction_id: str):
     """Get attachments for a transaction"""
@@ -3270,7 +3193,7 @@ async def get_attachments(transaction_type: str, transaction_id: str):
             attachments.append({
                 'id': row[0], 'transaction_type': row[1], 'transaction_id': row[2],
                 'file_name': row[3], 'file_type': row[4], 'file_size': row[5],
-                'description': row[6], 'uploaded_at': row[7], 'uploaded_by': row[8]
+                'description': row[7], 'uploaded_at': row[8], 'uploaded_by': row[9]
             })
         return attachments
     except HTTPException:
@@ -3341,14 +3264,47 @@ async def get_entities():
         raise HTTPException(500, "Unable to process request") from exc
 
 
+@api_router.delete("/compliance/entities/{entity_id}")
+async def deactivate_entity(entity_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        result = await db.execute("""
+            UPDATE business_entities SET is_active=0, is_default=0, updated_at=CURRENT_TIMESTAMP
+            WHERE id=? AND is_active=1
+        """, (entity_id,))
+        if not result.rowcount:
+            raise HTTPException(404, "Active entity not found")
+        await db.execute("UPDATE filing_schedules SET is_active=0 WHERE entity_id=?", (entity_id,))
+        await db.execute("""
+            UPDATE ca_accountant_access SET status='revoked', revoked_at=CURRENT_TIMESTAMP
+            WHERE entity_id=? AND status!='revoked'
+        """, (entity_id,))
+        await db.commit()
+    return {"message": "Entity deactivated"}
+
+
+@api_router.patch("/compliance/ca/access/{access_id}/revoke")
+async def revoke_access(access_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        result = await db.execute("""
+            UPDATE ca_accountant_access SET status='revoked', revoked_at=CURRENT_TIMESTAMP
+            WHERE id=? AND status!='revoked'
+        """, (access_id,))
+        if not result.rowcount:
+            raise HTTPException(404, "Invitation not found or already revoked")
+        await db.commit()
+    return {"message": "Access revoked"}
+
+
 @api_router.patch("/compliance/entities/{entity_id}/set-default")
 async def set_default_entity(entity_id: str):
     """Set entity as default"""
     try:
         async with aiosqlite.connect(str(DB_PATH)) as db:
             await db.execute('UPDATE business_entities SET is_default = 0 WHERE is_default = 1')
-            await db.execute('UPDATE business_entities SET is_default = 1, updated_at = ? WHERE id = ?',
+            cursor = await db.execute('UPDATE business_entities SET is_default = 1, updated_at = ? WHERE id = ? AND is_active = 1',
                            (datetime.utcnow().isoformat(), entity_id))
+            if not cursor.rowcount:
+                raise HTTPException(404, "Active entity not found")
             await db.commit()
         return {"message": "Default entity updated"}
     except HTTPException:
@@ -3776,11 +3732,11 @@ async def apply_refund(refund: RefundApplication):
             ''', (
                 refund_id, refund.entity_id, refund.gstin, refund.refund_type,
                 refund.financial_year, refund.period, refund.claim_amount,
-                refund.refund_reason, json.dumps(refund.bank_account), refund.status,
+                refund.refund_reason, json.dumps(refund.bank_account), "draft",
                 datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
             ))
             await db.commit()
-        return {"message": "Refund application submitted", "id": refund_id, "arn": f"ARN{datetime.now().strftime('%Y%m%d')}{random.randint(10000, 99999)}"}
+        return {"message": "Refund draft saved locally", "id": refund_id, "arn": None}
     except HTTPException:
         raise
     except Exception as exc:
@@ -3913,8 +3869,7 @@ async def invite_ca(access: CAAccountantAccess):
             ))
             await db.commit()
         
-        # TODO: Send email invitation
-        return {"message": "CA invited successfully", "id": access_id}
+        return {"message": "Invitation saved locally. No email was sent.", "id": access_id}
     except HTTPException:
         raise
     except Exception as exc:
@@ -3955,9 +3910,11 @@ async def accept_ca_access(access_id: str):
     """CA accepts invitation"""
     try:
         async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                UPDATE ca_accountant_access SET status = 'active', accepted_at = ? WHERE id = ?
+            cursor = await db.execute('''
+                UPDATE ca_accountant_access SET status = 'active', accepted_at = ? WHERE id = ? AND status = 'pending'
             ''', (datetime.utcnow().isoformat(), access_id))
+            if not cursor.rowcount:
+                raise HTTPException(409, "No pending invitation")
             await db.commit()
         return {"message": "Access accepted"}
     except HTTPException:
@@ -4075,15 +4032,15 @@ async def startup_event():
     await filing_engine.initialize()
     await filing_scheduler.initialize()
     
-    print(f"GST Pro Desktop App started. Database: {DB_PATH}")
-    print(f"Services initialized: Validation Engine, Filing Engine, Filing Scheduler")
+
+    logger.info("Local ledger ready")
 
 
 # Shutdown event
 @app.on_event("shutdown")
 async def shutdown_event():
     await filing_scheduler.shutdown()
-    print("GST Pro Desktop App shutting down. Scheduler stopped.")
+    logger.info("Scheduler stopped")
 
 # Configure logging
 logging.basicConfig(

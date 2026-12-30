@@ -68,12 +68,15 @@ export default function LUTBond() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchRecords()
         setFormData(prev => ({ ...prev, entity_id: state.user.id || '', gstin: state.user.gstin || '' }))
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchRecords()
+  }, [user?.id])
 
   const fetchRecords = async () => {
     try {

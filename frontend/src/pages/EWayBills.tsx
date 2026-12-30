@@ -148,7 +148,6 @@ export default function EWayBills() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchRecords()
         setFormData(prev => ({ 
           ...prev, 
           gstin: state.user.gstin || '',
@@ -163,6 +162,10 @@ export default function EWayBills() {
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchRecords()
+  }, [user?.id])
 
   const fetchRecords = async () => {
     try {
@@ -313,7 +316,7 @@ export default function EWayBills() {
         }),
       })
       
-      if (!response.ok) throw new Error('E-Way Bill generation failed')
+      if (!response.ok) throw new Error('Government registration unavailable. No document was issued.')
       
       const data = await response.json()
       setGeneratedEWB(data)

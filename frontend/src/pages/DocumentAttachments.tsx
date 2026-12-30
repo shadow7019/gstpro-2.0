@@ -57,11 +57,14 @@ export default function DocumentAttachments() {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
       setUser(state.user)
       if (state.user) {
-        fetchAttachments()
       }
     })
     return unsubscribe
   }, [])
+
+  useEffect(() => {
+    if (user?.id) fetchAttachments()
+  }, [user?.id])
 
   const fetchAttachments = async () => {
     try {
@@ -80,6 +83,33 @@ export default function DocumentAttachments() {
     const file = e.target.files?.[0]
     if (file) {
       setUploadForm(prev => ({ ...prev, file }))
+    }
+  }
+
+  const manage = async (doc: DocumentAttachment, action: 'Preview' | 'Download' | 'Delete') => {
+    if (action === 'Delete' && !window.confirm('Delete ' + doc.file_name + '?')) return
+    try {
+      const response = await fetch('/api/compliance/attachments/' + doc.id + '?user_id=' + encodeURIComponent(user.id),
+        { method: action === 'Delete' ? 'DELETE' : 'GET' })
+      if (!response.ok) throw new Error()
+      if (action === 'Delete') {
+        await fetchAttachments()
+        return
+      }
+      const file = await response.blob()
+      const url = URL.createObjectURL(file)
+      const link = document.createElement('a')
+      link.href = url
+      if (action === 'Preview' && ['image/png', 'image/jpeg', 'application/pdf', 'application/json'].includes(file.type)) {
+        link.target = '_blank'
+        link.rel = 'noopener noreferrer'
+      } else {
+        link.download = doc.file_name
+      }
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(url), 60000)
+    } catch {
+      toast.error(action + ' failed')
     }
   }
 
@@ -348,13 +378,13 @@ export default function DocumentAttachments() {
                         <TableCell>{formatDate(attachment.uploaded_at.split('T')[0])}</TableCell>
                         <TableCell>
                           <div className="flex items-center gap-2">
-                            <Button variant="ghost" size="sm" onClick={() => toast.info('Preview not implemented')}>
+                            <Button variant="ghost" size="sm" onClick={() => manage(attachment, 'Preview')}>
                               <Eye className="h-4 w-4" />
                             </Button>
-                            <Button variant="ghost" size="sm" onClick={() => toast.info('Download not implemented')}>
+                            <Button variant="ghost" size="sm" onClick={() => manage(attachment, 'Download')}>
                               <Download className="h-4 w-4" />
                             </Button>
-                            <Button variant="ghost" size="sm" onClick={() => toast.info('Delete not implemented')}>
+                            <Button variant="ghost" size="sm" onClick={() => manage(attachment, 'Delete')}>
                               <Trash2 className="h-4 w-4 text-red-600" />
                             </Button>
                           </div>
