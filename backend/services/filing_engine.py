@@ -10,12 +10,7 @@ from typing import List, Dict, Any, Optional
 from uuid import uuid4
 import json
 import logging
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from backend.server_standalone import BASE_DIR, DB_PATH
+from backend import config
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +31,7 @@ class FilingEngine:
         """Execute GSTR-1 filing process"""
         logger.info(f"Starting GSTR-1 filing for job")
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             # Get filing data
             async with db.execute(
                 "SELECT * FROM filing_jobs WHERE id = ?", (job_id,)
@@ -95,7 +90,7 @@ class FilingEngine:
         """Execute GSTR-3B filing process"""
         logger.info(f"Starting GSTR-3B filing for job")
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             # Get filing data
             async with db.execute(
                 "SELECT * FROM filing_jobs WHERE id = ?", (job_id,)
@@ -158,7 +153,7 @@ class FilingEngine:
         """Execute GSTR-9 annual return filing"""
         logger.info(f"Starting GSTR-9 filing for job")
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             # Get all monthly data for the financial year
             fy_start = schedule[5].split('-')[0] + '-04-01'  # Apr 1
             fy_end = str(int(schedule[5].split('-')[0]) + 1) + '-03-31'
@@ -493,7 +488,7 @@ class FilingEngine:
         fy_start = schedule[5].split('-')[0] + '-04-01'
         fy_end = str(int(schedule[5].split('-')[0]) + 1) + '-03-31'
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute('''
                 SELECT * FROM income 
                 WHERE entity_id = ? AND date >= ? AND date <= ?

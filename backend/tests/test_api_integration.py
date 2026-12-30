@@ -1,46 +1,15 @@
 import pytest
-import asyncio
-from httpx import AsyncClient
 from fastapi.testclient import TestClient
-import tempfile
-import os
-
-from server_standalone import app, init_database, DB_PATH
-
-
-@pytest.fixture(scope="session")
-def event_loop():
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest.fixture(scope="function")
-def test_db():
-    # Use a temporary database for each test
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
-        temp_db = f.name
-    
-    # Override DB_PATH
-    import server_standalone
-    original_db = server_standalone.DB_PATH
-    server_standalone.DB_PATH = Path(temp_db)
-    
-    # Re-initialize database
-    asyncio.run(init_database())
-    
-    yield temp_db
-    
-    # Cleanup
-    server_standalone.DB_PATH = original_db
-    if os.path.exists(temp_db):
-        os.unlink(temp_db)
+from backend import server_standalone, config
 
 
 @pytest.fixture
-def client(test_db):
-    with TestClient(app) as c:
-        yield c
+def client(tmp_path, monkeypatch):
+    path = tmp_path / "ledger.db"
+    for module in (config, server_standalone):
+        monkeypatch.setattr(module, "DB_PATH", path)
+    with TestClient(server_standalone.app) as client:
+        yield client
 
 
 class TestRootEndpoint:
@@ -306,7 +275,3 @@ class TestTaxAdvice:
             assert response.status_code == 200
             data = response.json()
             assert len(data["advice"]) > 0
-
-
-# Import Path for test_db fixture
-from pathlib import Path

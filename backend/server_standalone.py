@@ -30,8 +30,7 @@ from backend.services import (
     filing_scheduler
 )
 
-# Database path
-DB_PATH = BASE_DIR / "gst_data.db"
+from backend.migrations.automated_filing import MIGRATION_SQL
 
 # Create the main app
 app = FastAPI(title="GST Automation Platform", version="1.0.0")
@@ -3887,8 +3886,9 @@ app.add_middleware(
 async def startup_event():
     await init_database()
     
-    # Initialize new services
-    await validation_engine.initialize()
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executescript(MIGRATION_SQL)
+
     await filing_engine.initialize()
     await filing_scheduler.initialize()
     

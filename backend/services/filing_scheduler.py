@@ -12,12 +12,7 @@ import json
 import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
-from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from backend.server_standalone import BASE_DIR, DB_PATH
+from backend import config
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +44,7 @@ class FilingSchedulerService:
     
     async def _load_schedules(self):
         """Load active schedules from database and add to scheduler"""
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM filing_schedules WHERE is_active = 1"
             ) as cursor:
@@ -106,7 +101,7 @@ class FilingSchedulerService:
         """Create a new filing schedule"""
         schedule_id = str(uuid.uuid4())
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             await db.execute('''
                 INSERT INTO filing_schedules (
                     id, entity_id, gstin, return_type, cron_expression,
@@ -162,7 +157,7 @@ class FilingSchedulerService:
         self.scheduler.remove_job(f"filing_{schedule_id}")
         
         # Update in database
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             set_clauses = []
             params = []
             for key, value in updates.items():
@@ -185,7 +180,7 @@ class FilingSchedulerService:
                 await db.commit()
         
         # Reload schedule if active
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM filing_schedules WHERE id = ?", (schedule_id,)
             ) as cursor:
@@ -199,7 +194,7 @@ class FilingSchedulerService:
         """Delete a schedule"""
         self.scheduler.remove_job(f"filing_{schedule_id}")
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             await db.execute("DELETE FROM filing_schedules WHERE id = ?", (schedule_id,))
             await db.commit()
         
@@ -213,7 +208,7 @@ class FilingSchedulerService:
         """Execute a filing job for a given schedule"""
         job_id = str(uuid.uuid4())
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM filing_schedules WHERE id = ?", (schedule_id,)
             ) as cursor:
@@ -248,7 +243,7 @@ class FilingSchedulerService:
         """Process a filing job asynchronously"""
         logger.info(f"Starting filing job: {job_id}")
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM filing_jobs WHERE id = ?", (job_id,)
             ) as cursor:
@@ -346,7 +341,7 @@ class FilingSchedulerService:
             except Exception as e:
                 logger.error(f"Filing job {job_id} failed: {e}")
                 
-                async with aiosqlite.connect(str(DB_PATH)) as db:
+                async with aiosqlite.connect(str(config.DB_PATH)) as db:
                     await db.execute('''
                         UPDATE filing_jobs 
                         SET status = ?, error_message = ?, updated_at = ? 
@@ -362,7 +357,7 @@ class FilingSchedulerService:
         errors = []
         
         # Get validation rules for this return type
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM validation_rules WHERE is_active = 1 AND category = ?",
                 (f"GSTR-{schedule[2].split('-')[1]}",)  # Extract return type number
@@ -377,7 +372,7 @@ class FilingSchedulerService:
         """Generate filing report"""
         report_id = str(uuid.uuid4())
         
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             await db.execute('''
                 INSERT INTO filing_reports (id, job_id, report_type, generated_at)
                 VALUES (?, ?, ?, ?)
@@ -386,7 +381,7 @@ class FilingSchedulerService:
     
     async def _handle_retry(self, job_id: str):
         """Handle retry logic for failed jobs"""
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+        async with aiosqlite.connect(str(config.DB_PATH)) as db:
             async with db.execute(
                 "SELECT * FROM filing_jobs WHERE id = ?", (job_id,)
             ) as cursor:
@@ -396,7 +391,7 @@ class FilingSchedulerService:
                 return
             
             # Check if auto_retry is enabled for the schedule
-            async with aiosqlite.connect(str(DB_PATH)) as db:
+            async with aiosqlite.connect(str(config.DB_PATH)) as db:
                 async with db.execute(
                     "SELECT auto_retry, retry_delay_minutes FROM filing_schedules WHERE id = ?",
                     (job[1],)  # schedule_id

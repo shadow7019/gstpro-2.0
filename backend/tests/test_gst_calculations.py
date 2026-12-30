@@ -1,7 +1,7 @@
 import pytest
 from decimal import Decimal
 
-from server_standalone import (
+from backend.server_standalone import (
     ExpenseCategory,
     GSTCalculation,
     calculate_gst,
