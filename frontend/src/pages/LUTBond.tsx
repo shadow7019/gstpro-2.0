@@ -150,16 +150,7 @@ export default function LUTBond() {
     return <Badge variant={variants[status] || 'secondary'}>{status.toUpperCase()}</Badge>
   }
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchRecords()
-        setFormData(prev => ({ ...prev, entity_id: state.user.id || '', gstin: state.user.gstin || '' }))
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   return (
     <div className="space-y-6">

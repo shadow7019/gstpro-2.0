@@ -1,3 +1,4 @@
+import { Star, UserPlus } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   Building2, Plus, Edit, Trash2, CheckCircle, XCircle, 
@@ -677,7 +678,7 @@ export default function EntityManagement() {
                         </TableCell>
                         <TableCell>
                           <div className="flex flex-wrap gap-1">
-                            {JSON.parse(access.permissions || '[]').map((p: string) => (
+                            {access.permissions.map((p: string) => (
                               <Badge key={p} variant="outline" className="text-xs">{p}</Badge>
                             ))}
                           </div>

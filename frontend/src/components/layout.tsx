@@ -42,7 +42,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
-import blink from '../blink/client'
+import blink, { localMode } from '../blink/client'
 
 interface LayoutProps {
   children: React.ReactNode
@@ -79,7 +79,7 @@ export default function Layout({ children, user }: LayoutProps) {
   const location = useLocation()
 
   const handleLogout = () => {
-    blink.auth.logout()
+    if ('logout' in blink.auth) blink.auth.logout()
   }
 
   return (
@@ -249,10 +249,10 @@ export default function Layout({ children, user }: LayoutProps) {
                   Profile
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={handleLogout}>
+                {!localMode && <DropdownMenuItem onClick={handleLogout}>
                   <LogOut className="mr-2 h-4 w-4" />
                   Sign out
-                </DropdownMenuItem>
+                </DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -288,10 +288,10 @@ export default function Layout({ children, user }: LayoutProps) {
                 Profile
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={handleLogout}>
+              {!localMode && <DropdownMenuItem onClick={handleLogout}>
                 <LogOut className="mr-2 h-4 w-4" />
                 Sign out
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>

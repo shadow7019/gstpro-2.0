@@ -1,12 +1,14 @@
 from fastapi import FastAPI, APIRouter, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 import os
 import logging
 import sqlite3
 import aiosqlite
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from typing import List, Optional, Dict, Any
 from datetime import datetime, date, timedelta
 import uuid
@@ -88,13 +90,14 @@ class Expense(BaseModel):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 class ExpenseCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
     date: date
-    description: str
+    description: str = Field(min_length=1, max_length=500)
     category: ExpenseCategory
-    base_amount: float
+    base_amount: float = Field(gt=0, le=1e14)
     vendor_name: str = ""
     vendor_state: str = ""
-    user_state: str = "Karnataka"
+    user_state: str = Field(default="Karnataka", min_length=1, max_length=80)
     invoice_number: Optional[str] = None
     is_gst_applicable: bool = True
 
@@ -112,12 +115,13 @@ class Income(BaseModel):
     created_at: datetime = Field(default_factory=datetime.utcnow)
 
 class IncomeCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
     date: date
-    description: str
-    base_amount: float
+    description: str = Field(min_length=1, max_length=500)
+    base_amount: float = Field(gt=0, le=1e14)
     client_name: str = ""
     client_state: str = ""
-    user_state: str = "Karnataka"
+    user_state: str = Field(default="Karnataka", min_length=1, max_length=80)
     invoice_number: Optional[str] = None
     is_gst_applicable: bool = True
 
@@ -132,7 +136,8 @@ class GSTSummary(BaseModel):
     igst_liability: float = 0.0
 
 class TaxAdviceRequest(BaseModel):
-    query: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+    query: str = Field(min_length=1, max_length=4000)
     user_context: Optional[Dict[str, Any]] = None
 
 class TaxAdviceResponse(BaseModel):
@@ -1378,14 +1383,16 @@ def get_gst_rate_for_category(category: ExpenseCategory) -> float:
     }
     return gst_rates.get(category, 18.0)
 
-def calculate_gst(base_amount: float, user_state: str, vendor_state: str, category: ExpenseCategory = None, is_income: bool = False) -> GSTCalculation:
+def calculate_gst(base_amount: float, user_state: str, vendor_state: str, category: ExpenseCategory = None, is_income: bool = False, applicable: bool = True) -> GSTCalculation:
     """Calculate GST based on interstate/intrastate transaction"""
     if category:
         gst_rate = get_gst_rate_for_category(category)
     else:
         gst_rate = 18.0
     
-    is_interstate = user_state.lower() != vendor_state.lower()
+    if not applicable:
+        gst_rate = 0.0
+    is_interstate = user_state.strip().casefold() != (vendor_state.strip() or user_state.strip()).casefold()
     
     if gst_rate == 0.0:
         return GSTCalculation(
@@ -1431,7 +1438,7 @@ async def create_expense(expense_data: ExpenseCreate):
             expense_data.base_amount,
             expense_data.user_state,
             expense_data.vendor_state,
-            expense_data.category
+            expense_data.category, applicable=expense_data.is_gst_applicable
         )
         
         expense = Expense(
@@ -1454,8 +1461,11 @@ async def create_expense(expense_data: ExpenseCreate):
             await db.commit()
         
         return expense
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 @api_router.get("/expenses", response_model=List[Expense])
 async def get_expenses():
@@ -1486,8 +1496,11 @@ async def get_expenses():
             expenses.append(expense)
         
         return expenses
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 @api_router.post("/income", response_model=Income)
 async def create_income(income_data: IncomeCreate):
@@ -1496,7 +1509,7 @@ async def create_income(income_data: IncomeCreate):
             income_data.base_amount,
             income_data.user_state,
             income_data.client_state,
-            is_income=True
+            is_income=True, applicable=income_data.is_gst_applicable
         )
         
         income = Income(
@@ -1519,8 +1532,11 @@ async def create_income(income_data: IncomeCreate):
             await db.commit()
         
         return income
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 @api_router.get("/income", response_model=List[Income])
 async def get_income():
@@ -1550,8 +1566,11 @@ async def get_income():
             income_records.append(income)
         
         return income_records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 @api_router.get("/gst-summary", response_model=GSTSummary)
 async def get_gst_summary():
@@ -1590,8 +1609,23 @@ async def get_gst_summary():
         summary.net_gst_liability = summary.output_gst - summary.input_tax_credit
         
         return summary
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
+
+@api_router.get("/tax-advice/history")
+async def consultation_history():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        rows = await db.execute_fetchall("""
+            SELECT session_id AS id, session_id AS sessionId, query, response,
+                   timestamp AS createdAt FROM tax_consultations
+            ORDER BY timestamp DESC, rowid DESC LIMIT 10
+        """)
+        return [dict(row) for row in rows]
+
 
 @api_router.post("/tax-advice", response_model=TaxAdviceResponse)
 async def get_tax_advice(request: TaxAdviceRequest):
@@ -1619,8 +1653,11 @@ async def get_tax_advice(request: TaxAdviceRequest):
         
         return TaxAdviceResponse(advice=advice, session_id=session_id)
         
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Tax advice service error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 def generate_tax_advice(query: str, gst_summary: GSTSummary) -> str:
     """Generate contextual tax advice based on query and financial data"""
@@ -2003,8 +2040,11 @@ async def calculate_itr(request: ITRFilingRequest):
         
         return response
         
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"ITR calculation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/itr/filings")
@@ -2043,8 +2083,11 @@ async def get_itr_filings():
             filings.append(filing)
         
         return filings
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # GST Return Endpoints
@@ -2113,8 +2156,11 @@ async def generate_gstr1(request: GSTR1Request):
             "items": [item.dict() for item in items],
             "status": "draft"
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"GSTR-1 generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/gst/gstr3b")
@@ -2193,8 +2239,11 @@ async def generate_gstr3b(request: GSTR3BRequest):
             "data": request.dict(),
             "status": "draft"
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"GSTR-3B generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/gst/gstr9")
@@ -2274,8 +2323,11 @@ async def generate_gstr9(request: GSTR9Request):
             "data": request.dict(),
             "status": "draft"
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"GSTR-9 generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/gst/returns")
@@ -2304,8 +2356,11 @@ async def get_gst_returns():
             returns.append(ret)
         
         return returns
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # TDS Return Endpoints
@@ -2342,8 +2397,11 @@ async def generate_tds_return(request: TDSReturnRequest):
             "payments": [p.dict() for p in request.payments],
             "status": "draft"
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"TDS return generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/tds/returns")
@@ -2372,8 +2430,11 @@ async def get_tds_returns():
             returns.append(ret)
         
         return returns
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # Compliance Calendar Endpoints
@@ -2572,8 +2633,11 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
             upcoming=upcoming[:20],  # Next 20 upcoming
             overdue=overdue
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Calendar generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/calendar")
@@ -2622,8 +2686,11 @@ async def get_compliance_calendar(financial_year: str = None):
             upcoming=upcoming[:20],
             overdue=overdue
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.patch("/compliance/calendar/{event_id}/complete")
@@ -2642,8 +2709,11 @@ async def mark_compliance_complete(event_id: str):
                 raise HTTPException(status_code=404, detail="Event not found")
         
         return {"message": "Event marked as completed"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -2718,8 +2788,11 @@ async def upload_gstr2a(request: GSTR2AUploadRequest):
             "total_invoices": len(invoices),
             "total_value": sum(i.invoice_value for i in invoices)
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"GSTR-2A upload error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/gstr2b/upload")
@@ -2758,8 +2831,11 @@ async def upload_gstr2b(request: GSTR2AUploadRequest):
             "itc_eligible": itc_eligible,
             "itc_ineligible": itc_ineligible
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"GSTR-2B upload error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/reconcile")
@@ -2876,8 +2952,11 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
             await db.commit()
         
         return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Reconciliation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/reconciliation/history")
@@ -2912,8 +2991,11 @@ async def get_reconciliation_history(gstin: str, financial_year: str = None):
             })
         
         return results
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -2973,8 +3055,11 @@ async def generate_irn(request: IRNGenerationRequest):
             ack_date=ack_date,
             status='generated'
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"IRN generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/einvoice/irns")
@@ -3005,8 +3090,11 @@ async def get_irn_records(gstin: str, financial_year: str = None):
                 'invoice_value': row[7], 'status': row[10], 'created_at': row[11]
             })
         return records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3070,8 +3158,11 @@ async def generate_ewaybill(request: EWayBillRequest):
             status='generated',
             qr_code=qr_code
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"E-Way Bill generation error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/ewaybill/records")
@@ -3105,8 +3196,11 @@ async def get_ewaybill_records(gstin: str, financial_year: str = None):
                 'created_at': row[15]
             })
         return records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3152,8 +3246,11 @@ async def upload_attachment(
             await db.commit()
         
         return {"message": "Attachment uploaded", "id": attachment.id}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/attachments/{transaction_type}/{transaction_id}")
@@ -3176,8 +3273,11 @@ async def get_attachments(transaction_type: str, transaction_id: str):
                 'description': row[6], 'uploaded_at': row[7], 'uploaded_by': row[8]
             })
         return attachments
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3209,8 +3309,11 @@ async def create_entity(entity: BusinessEntity):
             await db.commit()
         
         return {"message": "Entity created", "id": entity.id, "is_default": entity.is_default}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/entities")
@@ -3231,8 +3334,11 @@ async def get_entities():
                 'created_at': row[13], 'updated_at': row[14]
             })
         return entities
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.patch("/compliance/entities/{entity_id}/set-default")
@@ -3245,8 +3351,11 @@ async def set_default_entity(entity_id: str):
                            (datetime.utcnow().isoformat(), entity_id))
             await db.commit()
         return {"message": "Default entity updated"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3269,8 +3378,11 @@ async def create_bank_account(account: BankAccount):
             ))
             await db.commit()
         return {"message": "Bank account created", "id": account.id}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/bank/accounts")
@@ -3293,8 +3405,11 @@ async def get_bank_accounts(entity_id: str = None):
                 'opening_balance': row[7], 'current_balance': row[8], 'is_active': bool(row[9])
             })
         return accounts
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/bank/import-statement")
@@ -3344,8 +3459,11 @@ async def import_bank_statement(
             await db.commit()
         
         return {"message": f"Imported {imported} transactions", "count": imported}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Import error: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.post("/compliance/bank/reconcile")
@@ -3422,8 +3540,11 @@ async def auto_reconcile(entity_id: str, account_id: str, tolerance_days: int = 
                             break
         
         return {"message": f"Reconciled {len(matches)} transactions", "matches": matches}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/bank/reconciliation-matches")
@@ -3449,8 +3570,11 @@ async def get_reconciliation_matches(entity_id: str):
                 'bank_date': row[8], 'bank_description': row[9], 'bank_debit': row[10], 'bank_credit': row[11]
             })
         return matches
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3522,8 +3646,11 @@ async def get_audit_logs(entity_id: str, resource_type: str = None, limit: int =
                 'ip_address': row[8], 'user_agent': row[9], 'timestamp': row[10]
             })
         return logs
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3586,8 +3713,11 @@ async def calculate_itc_reversal(record: ITCReversalRecord):
             await db.commit()
         
         return {"message": "ITC reversal calculated", "id": record_id, "total_reversed": record.total_itc_reversed}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/itc-reversal/records")
@@ -3622,8 +3752,11 @@ async def get_itc_reversal_records(entity_id: str, financial_year: str = None):
                 'reviewed_at': row[24]
             })
         return records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3648,8 +3781,11 @@ async def apply_refund(refund: RefundApplication):
             ))
             await db.commit()
         return {"message": "Refund application submitted", "id": refund_id, "arn": f"ARN{datetime.now().strftime('%Y%m%d')}{random.randint(10000, 99999)}"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/refund/applications")
@@ -3683,8 +3819,11 @@ async def get_refund_applications(entity_id: str, financial_year: str = None):
                 'created_at': row[18], 'updated_at': row[19]
             })
         return refunds
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3711,8 +3850,11 @@ async def create_lut_bond(record: LUTBondRecord):
             ))
             await db.commit()
         return {"message": "LUT/Bond created", "id": record_id}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/lut-bond/records")
@@ -3743,8 +3885,11 @@ async def get_lut_bond_records(entity_id: str, financial_year: str = None):
                 'created_at': row[13], 'updated_at': row[13]
             })
         return records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3770,8 +3915,11 @@ async def invite_ca(access: CAAccountantAccess):
         
         # TODO: Send email invitation
         return {"message": "CA invited successfully", "id": access_id}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/ca/access")
@@ -3795,8 +3943,11 @@ async def get_ca_access(entity_id: str = None):
                 'invited_at': row[9], 'accepted_at': row[10], 'revoked_at': row[11]
             })
         return records
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.patch("/compliance/ca/access/{access_id}/accept")
@@ -3809,8 +3960,11 @@ async def accept_ca_access(access_id: str):
             ''', (datetime.utcnow().isoformat(), access_id))
             await db.commit()
         return {"message": "Access accepted"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # ==========================================
@@ -3839,8 +3993,11 @@ async def start_import_export(job: ImportExportJob):
         # Process in background (simplified)
         # In production, use background task queue
         return {"message": "Job started", "id": job_id}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 @api_router.get("/compliance/import-export/jobs")
@@ -3865,21 +4022,47 @@ async def get_import_export_jobs(entity_id: str = None):
                 'started_at': row[12], 'completed_at': row[13], 'created_at': row[14]
             })
         return jobs
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Request failed")
+        raise HTTPException(500, "Unable to process request") from exc
 
 
 # Include the router in the main app
 app.include_router(api_router)
 
-# CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:3000", "file://"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+allowed_origins = {
+    f"http://{host}:{port}" for host in ("localhost", "127.0.0.1") for port in (3000, 8001)
+}
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+app.add_middleware(CORSMiddleware, allow_origins=list(allowed_origins),
+                   allow_methods=["*"], allow_headers=["Content-Type"])
+
+
+@app.middleware("http")
+async def local_requests(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if origin and origin not in allowed_origins:
+        return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+dist = BASE_DIR / "frontend" / "dist"
+if (dist / "index.html").is_file():
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def web_app(path: str):
+        if path.split("/")[0] == "api":
+            raise HTTPException(404, "Unknown endpoint")
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
 
 # Startup event
 @app.on_event("startup")

@@ -1,3 +1,4 @@
+import { FileText, Save } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   Calculator, RefreshCw, Download, AlertTriangle, 
@@ -179,16 +180,7 @@ export default function ITCReversal() {
     URL.revokeObjectURL(url)
   }
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchRecords()
-        setFormData(prev => ({ ...prev, entity_id: state.user.id || '' }))
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   return (
     <div className="space-y-6">

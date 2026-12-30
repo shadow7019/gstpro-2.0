@@ -1,3 +1,5 @@
+import { downloadJSON, getStatusBadge } from '@/utils/files'
+import { Info } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   FileText, Download, Upload, Plus, Trash2, Eye, 
@@ -109,11 +111,6 @@ export default function ImportExport() {
     setLoading(true)
     setJobProgress(0)
     try {
-      // Simulate progress
-      const progressInterval = setInterval(() => {
-        setJobProgress(prev => Math.min(prev + 10, 90))
-      }, 200)
-
       const response = await fetch('/api/compliance/import-export/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -125,7 +122,6 @@ export default function ImportExport() {
         }),
       })
       
-      clearInterval(progressInterval)
       
       if (!response.ok) throw new Error('Export failed')
       
@@ -134,13 +130,8 @@ export default function ImportExport() {
       toast.success('Export job started!')
       fetchJobs()
       
-      // Simulate completion
-      setTimeout(() => {
-        setJobProgress(0)
-        toast.success('Export completed!')
-      }, 2000)
+
     } catch (error: any) {
-      clearInterval(progressInterval)
       setJobProgress(0)
       toast.error(error.message)
     } finally {
@@ -345,7 +336,7 @@ export default function ImportExport() {
                             <p className="text-sm text-muted-foreground">{t.desc}</p>
                           </div>
                         </div>
-                        <Button variant="outline" size="sm" className="w-full" onClick={() => downloadTemplate(t.id)}>
+                        <Button variant="outline" size="sm" className="w-full" disabled title="Official template unavailable">
                           <Download className="h-4 w-4 mr-2" />
                           Download Template
                         </Button>
@@ -414,7 +405,7 @@ export default function ImportExport() {
               </div>
 
               <Button 
-                onClick={handleImportSubmit} 
+                onClick={handleImport} 
                 disabled={loading || !importForm.file || !importForm.format_type}
                 className="w-full md:w-auto"
               >

@@ -1,3 +1,4 @@
+import { CheckCircle } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { FileText, Download, Upload, Plus, Trash2, Eye, Paperclip, Filter, Search, AlertTriangle } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -169,15 +170,7 @@ export default function DocumentAttachments() {
     return typeMatch && transactionMatch
   })
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchAttachments()
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   return (
     <div className="space-y-6">

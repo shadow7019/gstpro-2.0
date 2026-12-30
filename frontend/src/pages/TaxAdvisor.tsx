@@ -5,7 +5,8 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import blink from '@/blink/client'
+import { request } from '@/blink/local'
+import blink, { localMode } from '@/blink/client'
 
 interface TaxConsultation {
   id: string
@@ -88,55 +89,60 @@ export default function TaxAdvisor() {
     setTaxAdvice('')
     
     try {
-      // Get user's financial context
-      const expensesResult = await blink.db.expenses.list()
-      const incomeResult = await blink.db.income.list()
-      
-      const expenses = expensesResult as Expense[]
-      const income = incomeResult as Income[]
-      
-      const totalSales = income.reduce((sum: number, item: Income) => sum + (item.totalAmount || 0), 0)
-      const totalPurchases = expenses.reduce((sum: number, item: Expense) => sum + (item.totalAmount || 0), 0)
-      const outputGst = income.reduce((sum: number, item: Income) => sum + (item.totalGst || 0), 0)
-      const inputTaxCredit = expenses.reduce((sum: number, item: Expense) => sum + (item.totalGst || 0), 0)
-      const netGstLiability = outputGst - inputTaxCredit
-      
-      const context = `
-        You are a GST and tax expert advisor for Indian freelancers and gig workers. 
+      if ('ai' in blink) {
+        // Get user's financial context
+        const expensesResult = await blink.db.expenses.list()
+        const incomeResult = await blink.db.income.list()
         
-        Current user's financial context:
-        - Total Sales: ₹${totalSales.toLocaleString('en-IN')}
-        - Total Purchases: ₹${totalPurchases.toLocaleString('en-IN')}
-        - Net GST Liability: ₹${netGstLiability.toLocaleString('en-IN')}
-        - Recent expenses: ${expenses.length} transactions
-        - Recent income: ${income.length} transactions
+        const expenses = expensesResult as Expense[]
+        const income = incomeResult as Income[]
         
-        Provide practical, actionable tax advice specifically for Indian GST and ITR-4 filing.
-        Focus on tax savings, compliance, and optimization strategies.
-        Keep your response concise but comprehensive.
-      `
-      
-      // Use Blink AI to generate tax advice
-      const response = await blink.ai.generateText({
-        prompt: `${context}\n\nUser Question: ${query}`,
-        model: 'gpt-4o-mini',
-        maxTokens: 500
-      })
-      
-      setTaxAdvice(response.text)
-      
-      // Save consultation to database
-      const consultationData = {
-        id: `tax_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-        userId: user.id,
-        sessionId: `session_${Date.now()}`,
-        query: query,
-        response: response.text,
-        createdAt: new Date().toISOString()
+        const totalSales = income.reduce((sum: number, item: Income) => sum + (item.totalAmount || 0), 0)
+        const totalPurchases = expenses.reduce((sum: number, item: Expense) => sum + (item.totalAmount || 0), 0)
+        const outputGst = income.reduce((sum: number, item: Income) => sum + (item.totalGst || 0), 0)
+        const inputTaxCredit = expenses.reduce((sum: number, item: Expense) => sum + (item.totalGst || 0), 0)
+        const netGstLiability = outputGst - inputTaxCredit
+        
+        const context = `
+          You are a GST and tax expert advisor for Indian freelancers and gig workers. 
+          
+          Current user's financial context:
+          - Total Sales: ₹${totalSales.toLocaleString('en-IN')}
+          - Total Purchases: ₹${totalPurchases.toLocaleString('en-IN')}
+          - Net GST Liability: ₹${netGstLiability.toLocaleString('en-IN')}
+          - Recent expenses: ${expenses.length} transactions
+          - Recent income: ${income.length} transactions
+          
+          Provide practical, actionable tax advice specifically for Indian GST and ITR-4 filing.
+          Focus on tax savings, compliance, and optimization strategies.
+          Keep your response concise but comprehensive.
+        `
+        
+        // Use Blink AI to generate tax advice
+        const response = await blink.ai.generateText({
+          prompt: `${context}\n\nUser Question: ${query}`,
+          model: 'gpt-4o-mini',
+          maxTokens: 500
+        })
+        
+        setTaxAdvice(response.text)
+        
+        // Save consultation to database
+        const consultationData = {
+          id: `tax_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+          userId: user.id,
+          sessionId: `session_${Date.now()}`,
+          query: query,
+          response: response.text,
+          createdAt: new Date().toISOString()
+        }
+        
+        await blink.db.taxConsultations.create(consultationData)
+        
+      } else {
+        const result = await request('tax-advice', 'POST', { query })
+        setTaxAdvice(result.advice)
       }
-      
-      await blink.db.taxConsultations.create(consultationData)
-      
       setTaxQuery('')
       toast.success('Tax advice generated successfully')
       fetchConsultations()
@@ -153,8 +159,8 @@ export default function TaxAdvisor() {
     <div className="space-y-6">
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold text-gray-900">AI Tax Advisor</h1>
-        <p className="text-gray-600">Get personalized tax advice powered by AI for Indian GST and tax compliance</p>
+        <h1 className="text-3xl font-bold text-gray-900">{localMode ? 'Local Tax Guide' : 'AI Tax Advisor'}</h1>
+        <p className="text-gray-600">{localMode ? 'Rule-based estimates only. Verify with a tax professional.' : 'AI guidance for Indian GST and tax compliance'}</p>
       </div>
 
       {/* Quick Questions */}
@@ -221,7 +227,7 @@ export default function TaxAdvisor() {
               ) : (
                 <>
                   <Send className="h-4 w-4 mr-2" />
-                  Get AI Tax Advice
+                  Get Tax Guidance
                 </>
               )}
             </Button>
@@ -232,7 +238,7 @@ export default function TaxAdvisor() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-blue-800">
                   <Bot className="h-5 w-5" />
-                  AI Tax Advisor Response
+                  {localMode ? 'Local Tax Guide' : 'AI Tax Advisor'} Response
                 </CardTitle>
               </CardHeader>
               <CardContent>
@@ -297,7 +303,7 @@ export default function TaxAdvisor() {
                     </p>
                   </div>
                   <div className="text-sm text-gray-700 bg-gray-50 p-3 rounded">
-                    <p className="font-medium mb-1">AI Response:</p>
+                    <p className="font-medium mb-1">Response:</p>
                     <p className="whitespace-pre-wrap">{consultation.response}</p>
                   </div>
                 </div>

@@ -1,8 +1,7 @@
 import { createClient } from '@blinkdotnew/sdk'
+import { localClient } from './local'
 
-export const blink = createClient({
-  projectId: 'gst-pro-f5tf00j0',
-  authRequired: true
-})
-
+const projectId = import.meta.env.VITE_BLINK_PROJECT_ID?.trim()
+export const localMode = !projectId
+export const blink = projectId ? createClient({ projectId, authRequired: true }) : localClient
 export default blink

@@ -1,3 +1,4 @@
+import { Plus, ShoppingCart, Trash2, User } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { FileText, Download, RefreshCw, CheckCircle, CreditCard, Barcode, Copy, AlertTriangle, Shield } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -90,7 +91,15 @@ interface EInvoiceDocument {
   ecm_supp_date: string
 }
 
-const currentFY = '2024-25'
+const getCurrentFY = () => {
+  const now = new Date()
+  const month = now.getMonth() + 1
+  const year = now.getFullYear()
+  if (month >= 4) {
+    return `${year}-${String(year + 1).slice(-2)}`
+  }
+  return `${year - 1}-${String(year).slice(-2)}`
+}
 const currentAY = '2025-26'
 
 export default function EInvoicing() {
@@ -196,12 +205,10 @@ export default function EInvoicing() {
   const updateItem = (index: number, field: keyof EInvoiceItem, value: any) => {
     setFormData(prev => {
       const newItems = [...prev.items]
-      const item = { ...newItems[index] }
+      const item = { ...newItems[index], [field]: value }
       
       if (['qty', 'unit_price', 'discount', 'tax_rate'].includes(field)) {
-        item[field] = parseFloat(value) || 0
-      } else {
-        item[field] = value
+        Object.assign(item, { [field]: parseFloat(value) || 0 })
       }
       
       // Auto-calculate totals

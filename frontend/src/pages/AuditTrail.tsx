@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   FileText, Download, Search, Filter, Shield, 
@@ -114,15 +115,7 @@ export default function AuditTrail() {
     }
   }
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchLogs()
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   useEffect(() => {
     fetchLogs()

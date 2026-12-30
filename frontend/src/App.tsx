@@ -54,7 +54,7 @@ function App() {
             <h1 className="text-3xl font-bold text-gray-900 mb-2">GST Pro</h1>
             <p className="text-gray-600 mb-8">Automated GST & Tax Platform for Indian Businesses</p>
             <button
-              onClick={() => blink.auth.login()}
+              onClick={() => 'login' in blink.auth && blink.auth.login()}
               className="w-full bg-gradient-to-r from-blue-600 to-purple-600 text-white py-3 px-6 rounded-lg font-medium hover:from-blue-700 hover:to-purple-700 transition-all duration-200"
             >
               Sign In to Continue

@@ -1,3 +1,4 @@
+import { FileText } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   Calendar, 
@@ -180,6 +181,7 @@ export default function ComplianceCalendar() {
     const daysInMonth = new Date(year, month + 1, 0).getDate()
     return { firstDay, daysInMonth }
   }
+  const { firstDay, daysInMonth } = getDaysInMonth(currentMonth)
 
   const getEventsForDay = (day: number) => {
     const dateStr = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), day).toISOString().split('T')[0]
@@ -334,7 +336,7 @@ export default function ComplianceCalendar() {
               </div>
             </CardHeader>
             <CardContent>
-              {({ firstDay, daysInMonth } = getDaysInMonth(currentMonth)) && (
+              {(
                 <div className="grid grid-cols-7 gap-0.5">
                   {/* Day Headers */}
                   {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (

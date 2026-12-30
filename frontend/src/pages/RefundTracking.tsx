@@ -1,3 +1,5 @@
+import { downloadJSON } from '@/utils/files'
+import { Building2 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
   FileText, Download, Upload, Plus, Trash2, Eye, 
@@ -163,16 +165,7 @@ export default function RefundTracking() {
     return refundTypes.find(t => t.value === type)?.label || type
   }
 
-  useEffect(() => {
-    const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
-      if (state.user) {
-        fetchApplications()
-        setFormData(prev => ({ ...prev, entity_id: state.user.id || '', gstin: state.user.gstin || '' }))
-      }
-    })
-    return unsubscribe
-  }, [])
+
 
   return (
     <div className="space-y-6">
