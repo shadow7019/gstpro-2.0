@@ -29,8 +29,8 @@ def check(db):
 
 
 def save(path, data):
-    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_BINARY
-                           if os.name == "nt" else os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
         try:
             out.write(data)
             out.flush()

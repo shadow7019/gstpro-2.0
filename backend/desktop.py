@@ -1,5 +1,6 @@
 """Run the local web UI in the default browser after the server has bound."""
 import os
+import sys
 import webbrowser
 
 import uvicorn
@@ -15,4 +16,9 @@ class DesktopServer(uvicorn.Server):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["vault"]:
+        from backend.vault import main
+        del sys.argv[1]
+        main()
+        raise SystemExit(0)
     DesktopServer(uvicorn.Config(app, host="127.0.0.1", port=8001)).run()
