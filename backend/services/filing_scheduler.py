@@ -1,4 +1,6 @@
 """Schedule local draft reviews without issuing government acknowledgments."""
+import asyncio
+import sqlite3
 import json
 import logging
 from uuid import uuid4
@@ -66,6 +68,15 @@ class FilingSchedulerService:
         return bool(cur.rowcount)
 
     async def trigger_filing_now(self, key):
+        for attempt in range(4):
+            try:
+                return await self._review(key, attempt + 1)
+            except sqlite3.OperationalError as exc:
+                if attempt == 3 or "locked" not in str(exc).lower():
+                    raise
+                await asyncio.sleep(2 ** attempt)
+
+    async def _review(self, key, attempt):
         async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             await db.execute("BEGIN IMMEDIATE")
@@ -79,6 +90,8 @@ class FilingSchedulerService:
             job_id = str(uuid4())
             try:
                 payload, issues = await self.engine.review(db, row)
+            except sqlite3.OperationalError:
+                raise
             except Exception:
                 logger.exception("Draft review failed")
                 payload, issues = None, [{"code": "REVIEW", "message": "Draft review failed"}]
@@ -86,10 +99,16 @@ class FilingSchedulerService:
             await db.execute("""
                 INSERT INTO filing_jobs
                 (id, schedule_id, entity_id, gstin, return_type, financial_year, period, status,
-                 error_message, validation_errors, filing_data, scheduled_at, started_at, completed_at)
-                VALUES (?,?,?,?,?,?,?,'failed',?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+                 attempt, error_message, validation_errors, filing_data, scheduled_at, started_at, completed_at)
+                VALUES (?,?,?,?,?,?,?,'failed',?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
             """, (job_id, key, row["entity_id"], row["gstin"], row["return_type"], row["financial_year"],
-                  row["period"], message, json.dumps(issues), json.dumps(payload)))
+                  row["period"], attempt, message, json.dumps(issues), json.dumps(payload)))
+            for issue in issues:
+                await db.execute("""
+                    INSERT INTO filing_job_validations (id,job_id,field,code,message,severity)
+                    VALUES (?,?,?,?,?,?)
+                """, (str(uuid4()), job_id, issue.get("field","draft"), issue["code"],
+                      issue["message"], issue.get("severity","error")))
             await db.execute("UPDATE filing_schedules SET last_run_at=CURRENT_TIMESTAMP WHERE id=?", (key,))
             await db.commit()
             return job_id

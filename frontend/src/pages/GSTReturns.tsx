@@ -1,3 +1,4 @@
+import Reviews from './Reviews'
 import { years, periodYear } from '@/utils/period'
 import { useState, useEffect } from 'react'
 import { FileText, Download, AlertTriangle, TrendingUp } from 'lucide-react'
@@ -242,11 +243,12 @@ export default function GSTReturns() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <TabsList className="grid w-full grid-cols-4">
+        <TabsList className="grid w-full grid-cols-5">
           <TabsTrigger value="gstr1">GSTR-1</TabsTrigger>
           <TabsTrigger value="gstr3b">GSTR-3B</TabsTrigger>
           <TabsTrigger value="gstr9">GSTR-9</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
+          <TabsTrigger value="reviews">Reviews</TabsTrigger>
         </TabsList>
 
         {/* GSTR-1 Tab */}
@@ -763,6 +765,7 @@ export default function GSTReturns() {
             </CardContent>
           </Card>
         </TabsContent>
+        <TabsContent value="reviews"><Reviews drafts={returns} /></TabsContent>
       </Tabs>
     </div>
   )

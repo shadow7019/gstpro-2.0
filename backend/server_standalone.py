@@ -889,7 +889,7 @@ class RefundApplication(FiscalRequest):
     refund_type: str  # EXP, INV, EXC, OTH
     financial_year: str
     period: str
-    claim_amount: float
+    claim_amount: float = Field(gt=0)
     refund_reason: str
     bank_account: Dict[str, str] = {}
     status: str = "draft"  # draft, submitted, processing, sanctioned, rejected, paid
@@ -911,6 +911,14 @@ class RefundApplication(FiscalRequest):
 
 class LUTBondRecord(FiscalRequest):
     """Letter of Undertaking / Bond for exporters"""
+
+    @model_validator(mode="after")
+    def valid_bond(self):
+        if self.valid_from > self.valid_upto or self.type not in ("LUT", "Bond"):
+            raise ValueError("Check validity and instrument type")
+        if self.type == "Bond" and self.bond_amount <= 0:
+            raise ValueError("Bond amount required")
+        return self
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     entity_id: str
     gstin: str
@@ -3598,7 +3606,7 @@ async def create_lut_bond(record: LUTBondRecord):
             ''', (
                 record_id, record.entity_id, record.gstin, record.type, record.financial_year,
                 record.bond_number, record.bond_amount, json.dumps(record.bank_guarantee) if record.bank_guarantee else None,
-                record.status, record.arn, record.arn_date.isoformat() if record.arn_date else None,
+                "draft", None, None,
                 record.valid_from.isoformat(), record.valid_upto.isoformat(),
                 utc_now().isoformat(), utc_now().isoformat()
             ))
@@ -3806,6 +3814,13 @@ class ReviewSchedule(FiscalRequest):
     cron_expression: str = Field(max_length=100)
     timezone: str = "Asia/Kolkata"
 
+    @model_validator(mode="after")
+    def period_matches(self):
+        start = int(self.financial_year[:4])
+        if self.period != "ANNUAL" and int(self.period[2:]) != start + (int(self.period[:2]) < 4):
+            raise ValueError("Schedule period outside financial year")
+        return self
+
 
 @api_router.post("/reviews")
 async def schedule_review(request: ReviewSchedule):
@@ -3821,7 +3836,13 @@ async def reviews():
         db.row_factory = aiosqlite.Row
         schedules = await db.execute_fetchall("SELECT * FROM filing_schedules ORDER BY rowid DESC")
         jobs = await db.execute_fetchall("SELECT * FROM filing_jobs ORDER BY rowid DESC LIMIT 100")
-        return {"schedules": [dict(r) for r in schedules], "jobs": [dict(r) for r in jobs]}
+        active = app.state.schedulers[database()].scheduler
+        records = []
+        for row in schedules:
+            scheduled = active.get_job(row["id"])
+            upcoming = scheduled.next_run_time if scheduled and row["is_active"] else None
+            records.append(dict(row, next_run_at=upcoming.isoformat() if upcoming else None))
+        return {"schedules": records, "jobs": [dict(r) for r in jobs]}
 
 
 @api_router.post("/reviews/{key}/run")

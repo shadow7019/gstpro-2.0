@@ -250,11 +250,20 @@ def test_ui(page, password, folder):
         assert submit("Restore drafts","/import-export/start")["count"] == 3
         tab("History")
 
+    def reviews():
+        go("/compliance/gst")
+        tab("Reviews")
+        submit("Schedule review", "/api/reviews")
+        submit("Review now", "/run")
+        page.get_by_text(re.compile("issues / Unfiled")).first.wait_for()
+        assert json.loads(download("Save history"))["jobs"]
+        submit("Stop review", "/api/reviews/")
+
     workflows = dict(income=income, expenses=expenses, dashboard=dashboard, reports=reports, advice=advice,
                      calendar=calendar, itr=itr, gst=gst, tds=tds, supplier=supplier,
                      invoice=lambda:registration(True), transport=lambda:registration(False),
                      documents=documents, entities=entities, bank=bank, audit=audit,
-                     itc=itc, refund=refund, lut=lut, transfer=transfer)
+                     itc=itc, refund=refund, lut=lut, transfer=transfer, reviews=reviews)
     for name, workflow in workflows.items():
         if os.getenv("E2E_ONLY") and name not in os.environ["E2E_ONLY"].split(","):
             continue

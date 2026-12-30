@@ -364,7 +364,7 @@ def test_draft_review_and_entity_lifecycle(client):
     assert client.post(f"/api/reviews/{key}/run").is_success
     job = client.get("/api/reviews").json()["jobs"][0]
     assert job["status"] == "failed" and job["acknowledgment_no"] is None
-    assert job["validation_errors"] == "[]" and "invoice_date" in job["filing_data"]
+    assert "invoice_type" in job["validation_errors"] and "invoice_date" in job["filing_data"]
     assert client.delete(f"/api/reviews/{key}").is_success
     assert client.post(f"/api/reviews/{key}/run").status_code == 404
     assert client.delete(entities + "/" + entity).is_success
