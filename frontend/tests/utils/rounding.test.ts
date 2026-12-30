@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { calculateGst } from './gstCalculation'
+import { calculateGst } from '../../src/utils/gstCalculation'
 
 it('keeps odd paise and rounds half a paisa up', () => {
   expect(calculateGst(0.25, 'Delhi', 'Delhi')).toMatchObject({
