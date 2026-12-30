@@ -187,9 +187,31 @@ export default function BankReconciliation() {
     }
   }
 
+  const [statement, setStatement] = useState<File | null>(null)
+  const [days, setDays] = useState(3)
+  const [amount, setAmount] = useState(1)
+
   const handleImportStatement = async () => {
-    // File upload handling would go here
-    toast.info('File import feature coming soon')
+    if (!statement || !selectedAccount || statement.size > 5242880) {
+      toast.error('Select an account and a CSV file up to 5 MiB')
+      return
+    }
+    setLoading(true)
+    try {
+      const response = await fetch('/api/compliance/bank/import-statement', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entity_id: user.id, account_id: selectedAccount, csv_text: await statement.text() })
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(String(data.detail))
+      toast.success('Imported ' + data.count + ' transactions')
+      setStatement(null)
+      fetchTransactions()
+    } catch (error) {
+      toast.error(String(error))
+    } finally {
+      setLoading(false)
+    }
   }
 
   const handleAutoReconcile = async () => {
@@ -206,8 +228,8 @@ export default function BankReconciliation() {
         body: JSON.stringify({
           entity_id: user?.id,
           account_id: selectedAccount,
-          tolerance_days: 3,
-          amount_tolerance: 1.0,
+          tolerance_days: days,
+          amount_tolerance: amount,
         }),
       })
       
@@ -224,9 +246,23 @@ export default function BankReconciliation() {
     }
   }
 
-  const handleManualMatch = async (bankTxnId: string, gstTxnId: string, gstType: string) => {
+  const handleManualMatch = async (bankTxnId: string, debit: number) => {
     try {
-      // Manual matching would call the match API
+      const kind = debit ? 'expenses' : 'income'
+      const result = await fetch('/api/' + kind)
+      if (!result.ok) throw new Error('Unable to load ledger')
+      const rows = await result.json()
+      if (!rows.length) throw new Error('No entries available')
+      const labels = rows.map((row: any, i: number) => [i + 1, row.date, row.description, formatCurrency(row.gst_calculation.total_amount)].join('  '))
+      const choice = window.prompt('Enter the matching row number:\n' + labels.join('\n'))
+      if (!choice) return
+      const entry = rows[Number(choice) - 1]
+      if (!entry) throw new Error('Invalid row')
+      const response = await fetch('/api/compliance/bank/match', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bank_id: bankTxnId, ledger_id: entry.id, entity_id: user.id, account_id: selectedAccount })
+      })
+      if (!response.ok) throw new Error('Match unavailable or already recorded')
       toast.success('Transactions matched!')
       fetchMatches()
       fetchTransactions()
@@ -452,13 +488,7 @@ export default function BankReconciliation() {
                 </div>
                 <div>
                   <Label htmlFor="file_type">File Type</Label>
-                  <Select value="csv" onValueChange={(v) => {}}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="csv">CSV</SelectItem>
-                      <SelectItem value="xlsx">Excel (.xlsx)</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <p>CSV (UTF-8)</p>
                 </div>
               </div>
 
@@ -466,8 +496,8 @@ export default function BankReconciliation() {
                 <FileText className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                 <input
                   type="file"
-                  accept=".csv,.xlsx"
-                  onChange={handleImportStatement}
+                  accept=".csv"
+                  onChange={e => { setStatement(e.target.files?.[0] ?? null); e.target.value = "" }}
                   className="hidden"
                   id="statement-file"
                 />
@@ -477,12 +507,12 @@ export default function BankReconciliation() {
                   className="w-full"
                 >
                   <Upload className="h-4 w-4 mr-2" />
-                  Select CSV/Excel File
+                  {statement?.name || 'Select CSV file'}
                 </Button>
                 <p className="text-sm text-muted-foreground mt-2">Expected columns: Date, Description, Debit, Credit, Balance, Reference, Cheque No</p>
               </div>
 
-              <Button onClick={handleImportStatement} className="w-full md:w-auto">
+              <Button disabled={loading || !statement} onClick={handleImportStatement} className="w-full md:w-auto">
                 <Upload className="h-4 w-4 mr-2" />
                 Import Statement
               </Button>
@@ -533,8 +563,7 @@ export default function BankReconciliation() {
                     type="number"
                     min="0"
                     max="30"
-                    value={3}
-                    onChange={(e) => {}}
+                    value={days} onChange={e => setDays(Number(e.target.value))}
                   />
                 </div>
                 <div>
@@ -545,8 +574,7 @@ export default function BankReconciliation() {
                     step="0.01"
                     min="0"
                     max="100"
-                    value={1}
-                    onChange={(e) => {}}
+                    value={amount} onChange={e => setAmount(Number(e.target.value))}
                   />
                 </div>
               </div>
@@ -597,7 +625,7 @@ export default function BankReconciliation() {
                               <TableCell className="text-right font-medium">{formatCurrency(txn.balance)}</TableCell>
                               <TableCell className="text-sm">{txn.reference || '-'}</TableCell>
                               <TableCell>
-                                <Button variant="ghost" size="sm" onClick={() => toast.info('Manual match not implemented')}>
+                                <Button variant="ghost" size="sm" onClick={() => handleManualMatch(txn.id, txn.debit)}>
                                   <Link2 className="h-4 w-4" />
                                 </Button>
                               </TableCell>

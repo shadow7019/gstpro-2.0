@@ -275,3 +275,63 @@ class TestTaxAdvice:
             assert response.status_code == 200
             data = response.json()
             assert len(data["advice"]) > 0
+
+
+def test_invalid_ledger_and_origin(client):
+    row = {"date": "2026-04-01", "description": "Details", "base_amount": 12}
+    for invalid in ({"base_amount": -1}, {"base_amount": "NaN"}, {"description": "  "}):
+        assert client.post("/api/income", json=row | invalid).status_code == 422
+    assert client.post("/api/income", json=row, headers={"Origin": "https://invalid.example"}).status_code == 403
+    result = client.post("/api/income", json=row | {"is_gst_applicable": False}).json()
+    assert result["gst_calculation"]["total_amount"] == 12
+    assert client.get("/api/income").headers["cache-control"] == "no-store"
+
+
+def test_attachment_lifecycle(client):
+    path = "/api/compliance/attachments/"
+    payload = dict(transaction_type="expense", transaction_id="a", file_name="x.json",
+                   file_data="data:application/json;base64,e30=", file_type="application/json",
+                   description="Receipt", uploaded_by="local")
+    assert client.post(path + "upload", json=payload | {"file_data": "!"}).status_code == 422
+    key = client.post(path + "upload", json=payload).json()["id"]
+    meta = client.get(path + "expense/a").json()[0]
+    assert meta["description"] == "Receipt" and "file_data" not in meta
+    assert client.get(path + "list?user_id=local").json() == [meta]
+    url = path + key + "?user_id=local"
+    assert client.get(url).content == b"{}"
+    assert client.delete(url).is_success
+    assert client.get(url).status_code == 404
+
+
+def test_statement_atomic_import_and_matching(client):
+    path = "/api/compliance/bank/"
+    account = dict(entity_id="local", bank_name="Test", account_name="Books",
+                   account_number="111", ifsc="TEST", account_type="current")
+    account_id = client.post(path + "accounts", json=account).json()["id"]
+    scope = dict(entity_id="local", account_id=account_id)
+    csv = "Date,Description,Debit,Credit\n2026-04-01,Sale,,118\n"
+    url = path + "transactions?account_id=" + account_id
+    invalid = csv + "2026-04-02,Invalid,10,20"
+    assert client.post(path + "import-statement", json=dict(scope, csv_text=invalid)).status_code == 422
+    assert client.get(url).json() == []
+    assert client.post(path + "import-statement", json=dict(scope, csv_text=csv)).json()["count"] == 1
+    entry = client.post("/api/income", json=dict(date="2026-04-01", description="Sale", base_amount=100)).json()
+    assert len(client.post(path + "reconcile", json=scope).json()["matches"]) == 1
+    assert client.post(path + "reconcile", json=scope).json()["matches"] == []
+    txn = client.get(url).json()[0]
+    assert client.post(path + "match", json=dict(scope, bank_id=txn["id"], ledger_id=entry["id"])).status_code == 409
+
+
+def test_consultation_history(client):
+    saved = client.post("/api/tax-advice", json={"query": "GST"}).json()
+    history = client.get("/api/tax-advice/history").json()
+    assert history[0]["response"] == saved["advice"]
+
+
+def test_refund_is_local_only(client):
+    row = dict(entity_id="local", gstin="test", refund_type="EXP", financial_year="2025-26",
+               period="042025", claim_amount=10, refund_reason="Review", status="submitted")
+    response = client.post("/api/compliance/refund/apply", json=row).json()
+    assert response["arn"] is None
+    saved = client.get("/api/compliance/refund/applications?entity_id=local").json()
+    assert saved[0]["status"] == "draft"

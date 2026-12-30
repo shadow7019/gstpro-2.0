@@ -3368,139 +3368,135 @@ async def get_bank_accounts(entity_id: str = None):
         raise HTTPException(500, "Unable to process request") from exc
 
 
+class BankScope(BaseModel):
+    entity_id: str = Field(min_length=1)
+    account_id: str = Field(min_length=1)
+
+
+class Statement(BankScope):
+    csv_text: str = Field(min_length=1, max_length=5_242_880)
+
+
+class MatchOptions(BankScope):
+    tolerance_days: int = Field(default=3, ge=0, le=30)
+    amount_tolerance: float = Field(default=1, ge=0, allow_inf_nan=False)
+
+
+class ManualMatch(BankScope):
+    bank_id: str
+    ledger_id: str
+
+
 @api_router.post("/compliance/bank/import-statement")
-async def import_bank_statement(
-    entity_id: str,
-    account_id: str,
-    file_data: str,  # base64 CSV
-    file_type: str = "csv"
-):
-    """Import bank statement from CSV"""
-    try:
-        import csv
-        import io
-        
-        content = base64.b64decode(file_data).decode('utf-8')
-        reader = csv.DictReader(io.StringIO(content))
-        
-        imported = 0
-        async with aiosqlite.connect(str(DB_PATH)) as db:
+async def import_bank_statement(statement: Statement):
+    reader = csv.DictReader(io.StringIO(statement.csv_text.lstrip("\ufeff")), strict=True)
+    async with aiosqlite.connect(DB_PATH) as db:
+        if not await db.execute_fetchall(
+            "SELECT 1 FROM bank_accounts WHERE id=? AND entity_id=? AND is_active=1",
+            (statement.account_id, statement.entity_id)
+        ):
+            raise HTTPException(404, "Unknown bank account")
+        rows = []
+        try:
+            reader.fieldnames = [key.lower().strip() for key in reader.fieldnames or []]
+            if not {"date", "description", "debit", "credit"}.issubset(reader.fieldnames):
+                raise HTTPException(422, "Expected Date, Description, Debit and Credit columns")
             for row in reader:
-                # Expected columns: Date, Description, Debit, Credit, Balance, Reference, Cheque No
-                txn = BankTransaction(
-                    entity_id=entity_id,
-                    account_id=account_id,
-                    date=datetime.strptime(row.get('Date', row.get('date', '')), '%Y-%m-%d').date() if row.get('Date') or row.get('date') else date.today(),
-                    description=row.get('Description', row.get('description', '')),
-                    debit=float(row.get('Debit', row.get('debit', 0)) or 0),
-                    credit=float(row.get('Credit', row.get('credit', 0)) or 0),
-                    balance=float(row.get('Balance', row.get('balance', 0)) or 0),
-                    reference=row.get('Reference', row.get('reference')),
-                    cheque_no=row.get('Cheque No', row.get('cheque_no')),
-                    raw_data=row
-                )
-                
-                await db.execute('''
-                    INSERT INTO bank_transactions (id, entity_id, account_id, date, description,
-                        debit, credit, balance, reference, cheque_no, raw_data, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (
-                    txn.id, txn.entity_id, txn.account_id, txn.date.isoformat(),
-                    txn.description, txn.debit, txn.credit, txn.balance,
-                    txn.reference, txn.cheque_no, json.dumps(txn.raw_data),
-                    datetime.utcnow().isoformat()
-                ))
-                imported += 1
-            
-            await db.commit()
-        
-        return {"message": f"Imported {imported} transactions", "count": imported}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+                if None in row or len(rows) >= 20000:
+                    raise ValueError
+                debit, credit, balance = (float(row.get(key) or 0) for key in ("debit", "credit", "balance"))
+                if not all(abs(n) <= 1e14 for n in (debit, credit, balance)):
+                    raise ValueError
+                if not (debit > 0 == credit or credit > 0 == debit):
+                    raise ValueError
+                rows.append((str(uuid.uuid4()), statement.entity_id, statement.account_id,
+                             date.fromisoformat(row["date"]).isoformat(), row["description"].strip(),
+                             debit, credit, balance, row.get("reference"), row.get("cheque no"),
+                             json.dumps(row)))
+        except (csv.Error, ValueError, TypeError, AttributeError) as exc:
+            raise HTTPException(422, f"Invalid statement row {reader.line_num}") from exc
+        if not rows:
+            raise HTTPException(422, "No statement rows")
+        await db.executemany("""
+            INSERT INTO bank_transactions (id, entity_id, account_id, date, description, debit,
+              credit, balance, reference, cheque_no, raw_data, created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+        """, rows)
+        await db.commit()
+    return {"count": len(rows)}
+
+
+@api_router.get("/compliance/bank/transactions")
+async def bank_transactions(account_id: str):
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        rows = await db.execute_fetchall("""
+            SELECT id, entity_id, account_id, date, description, debit, credit, balance, reference,
+                   cheque_no FROM bank_transactions WHERE account_id=? ORDER BY date DESC, rowid DESC
+        """, (account_id,))
+        return [dict(row) for row in rows]
 
 
 @api_router.post("/compliance/bank/reconcile")
-async def auto_reconcile(entity_id: str, account_id: str, tolerance_days: int = 3, amount_tolerance: float = 1.0):
-    """Auto-reconcile bank transactions with GST records"""
-    try:
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            # Get unreconciled bank transactions
-            async with db.execute('''
-                SELECT * FROM bank_transactions 
-                WHERE entity_id = ? AND account_id = ? 
-                AND id NOT IN (SELECT bank_transaction_id FROM reconciliation_matches)
-            ''', (entity_id, account_id)) as cursor:
-                bank_rows = await cursor.fetchall()
-            
-            # Get GST transactions (expenses + income)
-            async with db.execute('''
-                SELECT id, date, base_amount, total_amount, gst_calculation FROM expenses 
-                WHERE entity_id = ?
-                UNION ALL
-                SELECT id, date, base_amount, total_amount, gst_calculation FROM income 
-                WHERE entity_id = ?
-            ''', (entity_id, entity_id)) as cursor:
-                gst_rows = await cursor.fetchall()
-            
-            matches = []
-            for bank_row in bank_rows:
-                bank_id = bank_row[0]
-                bank_date = datetime.fromisoformat(bank_row[4]).date()
-                bank_amount = bank_row[6] if bank_row[6] > 0 else bank_row[5]  # credit or debit
-                
-                for gst_row in gst_rows:
-                    gst_id = gst_row[0]
-                    gst_date = datetime.fromisoformat(gst_row[1]).date()
-                    gst_calc = json.loads(gst_row[4])
-                    gst_amount = gst_calc.get('total_amount', 0)
-                    
-                    # Match criteria: within tolerance days and amount
-                    days_diff = abs((bank_date - gst_date).days)
-                    amount_diff = abs(bank_amount - gst_amount)
-                    
-                    if days_diff <= tolerance_days and amount_diff <= amount_tolerance:
-                        confidence = 100 - (days_diff * 10) - (amount_diff * 5)
-                        if confidence > 50:
-                            match = ReconciliationMatch(
-                                bank_transaction_id=bank_id,
-                                gst_transaction_type='expense' if 'expense' in str(gst_row) else 'income',
-                                gst_transaction_id=gst_id,
-                                match_type='auto',
-                                confidence=confidence,
-                                matched_by='system'
-                            )
-                            
-                            async with aiosqlite.connect(str(DB_PATH)) as db2:
-                                await db2.execute('''
-                                    INSERT INTO reconciliation_matches (id, bank_transaction_id,
-                                        gst_transaction_type, gst_transaction_id, match_type, confidence,
-                                        matched_at, matched_by)
-                                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                                ''', (
-                                    match.id, match.bank_transaction_id, match.gst_transaction_type,
-                                    match.gst_transaction_id, match.match_type, match.confidence,
-                                    match.matched_at.isoformat(), match.matched_by
-                                ))
-                                await db2.commit()
-                            
-                            matches.append({
-                                'bank_transaction_id': bank_id,
-                                'gst_transaction_id': gst_id,
-                                'confidence': confidence,
-                                'days_diff': days_diff,
-                                'amount_diff': amount_diff
-                            })
-                            break
-        
-        return {"message": f"Reconciled {len(matches)} transactions", "matches": matches}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+async def auto_reconcile(options: MatchOptions):
+    return await match_transactions(options)
+
+
+@api_router.post("/compliance/bank/match")
+async def manual_match(options: ManualMatch):
+    return await match_transactions(options)
+
+
+async def match_transactions(options: MatchOptions | ManualMatch):
+    manual = isinstance(options, ManualMatch)
+    matches = []
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        bank = await db.execute_fetchall("""
+            SELECT id, date, debit, credit FROM bank_transactions
+            WHERE entity_id=? AND account_id=? AND id NOT IN
+                (SELECT bank_transaction_id FROM reconciliation_matches)
+            ORDER BY date, rowid
+        """, (options.entity_id, options.account_id))
+        ledger = await db.execute_fetchall("""
+            SELECT id, date, gst_calculation, 'expense' FROM expenses
+            UNION ALL SELECT id, date, gst_calculation, 'income' FROM income
+        """)
+        used = {row[0] for row in await db.execute_fetchall(
+            "SELECT gst_transaction_id FROM reconciliation_matches")}
+        by_day = {}
+        for key, day, calculation, kind in ledger:
+            total = json.loads(calculation)["total_amount"]
+            by_day.setdefault((kind, date.fromisoformat(day)), []).append((key, total))
+        for bank_id, day, debit, credit in bank:
+            if manual and options.bank_id != bank_id:
+                continue
+            kind = "expense" if debit else "income"
+            if manual:
+                candidates = [options.ledger_id for key, _, _, side in ledger
+                              if key == options.ledger_id and side == kind and key not in used]
+            else:
+                candidates = []
+                for offset in range(-options.tolerance_days, options.tolerance_days + 1):
+                    target = date.fromisoformat(day) + timedelta(days=offset)
+                    for key, amount in by_day.get((kind, target), []):
+                        if key not in used and abs(amount - (debit or credit)) <= options.amount_tolerance:
+                            candidates.append(key)
+            if len(candidates) != 1:
+                continue
+            key = candidates[0]
+            used.add(key)
+            await db.execute("""
+                INSERT INTO reconciliation_matches (id, bank_transaction_id, gst_transaction_type,
+                  gst_transaction_id, match_type, confidence, matched_at, matched_by)
+                VALUES (?,?,?,?,?,?,?,?)
+            """, (str(uuid.uuid4()), bank_id, kind, key, "manual" if manual else "auto",
+                  100 if manual else 90, datetime.utcnow().isoformat(), "local" if manual else "system"))
+            matches.append({"bank_transaction_id": bank_id, "gst_transaction_id": key})
+        if manual and not matches:
+            raise HTTPException(409, "Unknown, already matched or incompatible transaction")
+        await db.commit()
+    return {"matches": matches}
 
 
 @api_router.get("/compliance/bank/reconciliation-matches")
