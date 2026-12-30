@@ -492,3 +492,41 @@ def test_encrypted_rotation(client, tmp_path):
     last.write_bytes(last.read_bytes()[:-1])
     with pytest.raises(vault.InvalidTag):
         vault.unlock(last, password)
+
+
+def test_competing_rows_undo_and_audit(client):
+    import sqlite3
+    from contextlib import closing
+    from backend import server_standalone as api
+    import pytest
+
+    path = "/api/compliance/bank/"
+    account = dict(entity_id="local", bank_name="Test", account_name="Books",
+                   account_number="111", ifsc="TEST", account_type="current")
+    aid = client.post(path + "accounts", json=account).json()["id"]
+    scope = dict(entity_id="local", account_id=aid)
+    header = "Date,Description,Debit,Credit\n"
+    rows = ["2026-04-01,Sale,,118", "2026-04-02,Sale,,118"]
+    for order, status in [(rows, 200), (rows[::-1], 409), (["2026-04-01,Sale,,118.001"], 422)]:
+        body = dict(scope, csv_text=header + "\n".join(order))
+        assert client.post(path + "import-statement", json=body).status_code == status
+    entry = client.post("/api/income", json=dict(date="2026-04-01", description="Sale", base_amount=100)).json()
+    assert client.post(path + "reconcile", json=scope).json()["matches"] == []
+    exact = dict(scope, tolerance_days=0)
+    assert len(client.post(path + "reconcile", json=exact).json()["matches"]) == 1
+    url = path + "reconciliation-matches?entity_id=local&account_id="
+    assert not client.get(url + "wrong").json()
+    match = client.get(url + aid).json()[0]
+    undo = path + "matches/" + match["id"] + "?account_id="
+    assert client.delete(undo + "wrong").status_code == 404
+    assert client.delete(undo + aid).is_success
+    assert len(client.post(path + "reconcile", json=exact).json()["matches"]) == 1
+    assert client.delete("/api/income/" + entry["id"]).is_success
+    assert client.get(url + aid).json() == []
+    logs = client.get("/api/compliance/audit-logs?entity_id=local&resource_type=reconciliation_matches").json()
+    assert [row["action"] for row in logs] == ["delete", "create", "delete", "create"]
+    assert logs[0]["old_values"]["gst_transaction_id"] == entry["id"]
+    with closing(sqlite3.connect(api.DB_PATH)) as db:
+        for stmt in ["DELETE FROM audit_logs", "UPDATE audit_logs SET user_id=NULL"]:
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(stmt)
