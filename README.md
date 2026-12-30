@@ -71,7 +71,23 @@ Choose unique passwords of 14 to 256 characters at the prompts. Reusing a userna
 
 Each workspace has a separate ledger-WORKSPACE.db beside the registry. There is no automatic migration. Owners can write and viewers can read the entire workspace, including all registrations and attachments. Use one workspace per business. Protect the registry and databases with OS permissions. CA invitations and revocations do not change local accounts.
 
-### Backup and restore
+### Encrypted backup and retention
+
+Use a private existing backup folder. Stop other backup or rotation jobs first. With the virtual environment activated, substitute the actual ledger path and a unique series per ledger. In protected mode use ledger-WORKSPACE.db. The cryptography dependency supplies authenticated AES-256-GCM encryption. Each backup uses a new salt and nonce and derives its key with scrypt. The snapshot must fit in memory with space for working copies. Keep the password (at least 14 characters) separately in a password manager. There is no recovery key.
+
+~~~powershell
+New-Item -ItemType Directory -Force -Path .\private-backups
+python -m backend.vault create .\gst_data.db .\private-backups business
+$archive = Get-ChildItem .\private-backups\business.*.gstenc | Sort-Object Name -Descending | Select-Object -First 1
+python -m backend.vault restore $archive.FullName .\recovered.db
+python -m backend.vault prune .\private-backups business --keep 7
+~~~
+
+Alternatively replace python -m backend.vault with .\GSTPro.exe vault. Keep the original filename when copying an archive. The filename is authenticated and includes the series and UTC timestamp. Restore checks authentication and SQLite integrity before creating a new **plaintext** database. Protect it with OS permissions and encrypted storage. Keep the account registry separately secured.
+
+Prune previews expired backups. Only after checking the preview and testing a restore, repeat the command with --apply to permanently delete older archives. It keeps at least one, skips symlinks and unrelated names, and checks every archive in that series with the same password before deletion. Start a new series when changing passwords. This is manual backup retention only. It never expires live transactions, attachments or audit records. Choose limits according to your retention obligations.
+
+### Plain SQLite backup and restore
 
 Run these commands with the virtual environment activated and private paths substituted. The destination must be new. Both operations verify SQLite integrity.
 
@@ -98,6 +114,10 @@ Configure GST_SMTP_HOST, GST_SMTP_PORT (implicit TLS, default 465), GST_SMTP_USE
 
 Add income and expenses first. Record the supplier GSTIN and invoice number for purchase matching. Review totals in Dashboard and Reports. The local Tax Guide uses rules. Verify rates, classifications and dates independently.
 
-For bank CSV imports choose an account and use UTF-8 with Date, Description, Debit, Credit and optionally Balance, Reference, Cheque No. Use YYYY-MM-DD and one positive debit or credit per row. Import each file once. Automatic reconciliation skips ambiguous ledger candidates. Verify matches before relying on them.
+For bank CSV imports choose an account and use UTF-8 with Date, Description, Debit, Credit and optionally Balance, Reference, Cheque No. Use YYYY-MM-DD and one positive debit or credit per row. Amounts must have at most two decimal places. Repeated statements imported since this upgrade are rejected for the same account even if reordered. Review partially overlapping statements separately. Automatic matching defaults to exact amounts and a three-day window. Both sides must have a unique candidate in the selected account and ledger. Use Matches > Undo match to release a pair. Deleting an entry releases its match.
+
+Ledger GST uses integer paise, with half-up rounding on total transaction tax. For intrastate entries the odd paisa goes to SGST. The new ledger entry limit is INR 1 trillion. Historical entries keep their original calculations. Review legacy discrepancies before reconciling.
+
+Audit Trail shows the local actor and selected before/after values for new ledger, registration, draft, reconciliation and document changes. CSV export covers the current page. Database triggers reject normal updates and deletes of audit rows. Administrators with file access can still change the database.
 
 GST returns are local drafts. Import and export transfers GST Pro JSON draft archives for the whole ledger, across registrations. Supplier matching supports the b2b / inv / itms JSON subset. In GST Returns > Reviews, select a draft for a registered entity and schedule a five-field cron expression. Keep the server running. API examples are in REPORT.md. A failed filing status means no submission was confirmed.
