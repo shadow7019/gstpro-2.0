@@ -464,3 +464,31 @@ def test_paise(client):
     assert calc["cgst"] + calc["sgst"] == 0.05
     entry["base_amount"] = 0.001
     assert client.post("/api/income", json=entry).status_code == 422
+
+
+def test_encrypted_rotation(client, tmp_path):
+    from backend import vault
+    from backend import server_standalone as api
+    import sqlite3
+    from contextlib import closing
+    import pytest
+
+    entry = dict(date="2026-04-01", description="Confidential sale", base_amount=12.34)
+    assert client.post("/api/income", json=entry).is_success
+    password = "test secret phrase"
+    first, last = [vault.create(vault.Path(api.DB_PATH), tmp_path, "demo", password) for _ in range(2)]
+    assert b"Confidential sale" not in last.read_bytes()
+    assert vault.prune(tmp_path, "demo", 1, None) == [first] and first.exists()
+    with pytest.raises(vault.InvalidTag):
+        vault.prune(tmp_path, "demo", 1, "wrong secret phrase", True)
+    restored = tmp_path / "restored.db"
+    vault.save(restored, vault.unlock(last, password))
+    with closing(sqlite3.connect(restored)) as db:
+        assert db.execute("SELECT description FROM income").fetchone()[0] == entry["description"]
+    with pytest.raises(FileExistsError):
+        vault.save(restored, b"")
+    vault.prune(tmp_path, "demo", 1, password, True)
+    assert not first.exists() and last.exists()
+    last.write_bytes(last.read_bytes()[:-1])
+    with pytest.raises(vault.InvalidTag):
+        vault.unlock(last, password)
