@@ -1,3 +1,4 @@
+import { years } from '@/utils/period'
 import { downloadJSON } from '@/utils/files'
 import { Building2 } from 'lucide-react'
 import { useState, useEffect } from 'react'
@@ -223,9 +224,7 @@ export default function RefundTracking() {
                     <Select value={formData.financial_year} onValueChange={(v) => setFormData({...formData, financial_year: v})}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="2022-23">2022-23</SelectItem>
-                        <SelectItem value="2023-24">2023-24</SelectItem>
-                        <SelectItem value="2024-25">2024-25</SelectItem>
+                        {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   </div>
@@ -339,7 +338,7 @@ export default function RefundTracking() {
                   {loading ? (
                     <> <span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white mr-2"></span> Submitting Application... </> 
                   ) : (
-                    <> <FileText className="h-5 w-5 mr-2" /> Submit RFD-01 Application </> 
+                    <> <FileText className="h-5 w-5 mr-2" /> Save Draft </> 
                   )}
                 </Button>
               </form>

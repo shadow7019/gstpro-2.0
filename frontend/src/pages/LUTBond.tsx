@@ -1,3 +1,4 @@
+import { years } from '@/utils/period'
 import { useState, useEffect } from 'react'
 import { 
   FileText, Download, Plus, 
@@ -59,7 +60,7 @@ export default function LUTBond() {
     bank_guarantee: null as Record<string, string | number> | null,
     status: 'draft',
     valid_from: new Date().toISOString().split('T')[0],
-    valid_upto: new Date(new Date().getFullYear() + 1, 2, 31).toISOString().split('T')[0],
+    valid_upto: String(Number(getCurrentFY().slice(0, 4)) + 1) + '-03-31',
   })
 
   useEffect(() => {
@@ -120,7 +121,7 @@ export default function LUTBond() {
         bank_guarantee: null as Record<string, string | number> | null,
         status: 'draft',
         valid_from: new Date().toISOString().split('T')[0],
-        valid_upto: new Date(new Date().getFullYear() + 1, 2, 31).toISOString().split('T')[0],
+        valid_upto: String(Number(getCurrentFY().slice(0, 4)) + 1) + '-03-31',
       })
     } catch (error: any) {
       toast.error(error.message)
@@ -190,7 +191,7 @@ export default function LUTBond() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
-              <form onSubmit={(e) => { e.preventDefault(); handleCreate(); }} className="space-y-6 max-w-2xl">
+              <form id="lut-form" onSubmit={(e) => { e.preventDefault(); handleCreate(); }} className="space-y-6 max-w-2xl">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <Label htmlFor="gstin">GSTIN *</Label>
@@ -218,9 +219,7 @@ export default function LUTBond() {
                     <Select value={formData.financial_year} onValueChange={(v) => setFormData({...formData, financial_year: v})}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="2023-24">2023-24</SelectItem>
-                        <SelectItem value="2024-25">2024-25</SelectItem>
-                        <SelectItem value="2025-26">2025-26</SelectItem>
+                        {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   </div>
@@ -336,7 +335,7 @@ export default function LUTBond() {
               </form>
 
               <Button 
-                type="submit" 
+                form="lut-form" type="submit" 
                 disabled={loading}
                 className="w-full md:w-auto bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700"
                 style={{ fontSize: '1.1rem', padding: '1rem 2rem' }}

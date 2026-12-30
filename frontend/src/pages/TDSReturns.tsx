@@ -1,3 +1,4 @@
+import { years } from '@/utils/period'
 import { useState, useEffect } from 'react'
 import { FileText, Download, PlusCircle, Trash2, Calculator, DollarSign, Percent } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -298,9 +299,7 @@ export default function TDSReturns() {
                   <Select value={formData.financial_year} onValueChange={(v) => setFormData({...formData, financial_year: v})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2022-23">2022-23</SelectItem>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -540,10 +539,7 @@ export default function TDSReturns() {
                   <Download className="h-4 w-4 mr-2" />
                   Download JSON
                 </Button>
-                <Button variant="outline">
-                  <FileText className="h-4 w-4 mr-2" />
-                  Generate FVU File
-                </Button>
+                <p className="text-sm text-muted-foreground">Use the authorized validation utility for FVU files. The downloadable JSON is a local draft.</p>
               </div>
             </CardContent>
           </Card>

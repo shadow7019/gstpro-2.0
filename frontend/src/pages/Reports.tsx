@@ -1,3 +1,4 @@
+import { downloadJSON } from '@/utils/files'
 import { useState, useEffect } from 'react'
 import { FileText, Download, BarChart3, TrendingUp, TrendingDown } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -181,7 +182,8 @@ export default function Reports() {
           <h1 className="text-3xl font-bold text-gray-900">Reports & Analytics</h1>
           <p className="text-gray-600">Comprehensive view of your business finances and GST compliance</p>
         </div>
-        <Button variant="outline" disabled>
+        <Button variant="outline" disabled={!gstSummary} onClick={() =>
+          downloadJSON({ generatedAt: new Date().toISOString(), gstSummary, expenses, income }, 'ledger-report.json')}>
           <Download className="h-4 w-4 mr-2" />
           Export Reports
         </Button>

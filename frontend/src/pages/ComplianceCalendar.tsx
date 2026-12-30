@@ -1,3 +1,4 @@
+import { years } from '@/utils/period'
 import { FileText } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
@@ -215,9 +216,7 @@ export default function ComplianceCalendar() {
             <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="2022-23">2022-23</SelectItem>
-              <SelectItem value="2023-24">2023-24</SelectItem>
-              <SelectItem value="2024-25">2024-25</SelectItem>
-              <SelectItem value="2025-26">2025-26</SelectItem>
+              {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
             </SelectContent>
           </Select>
           <Button variant="outline" onClick={handleRegenerate} disabled={loading}>

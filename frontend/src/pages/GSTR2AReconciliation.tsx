@@ -1,3 +1,4 @@
+import { years, periodYear } from '@/utils/period'
 import { useState, useEffect } from 'react'
 import { FileText, Upload, RefreshCw, AlertTriangle, Download } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -287,8 +288,8 @@ export default function GSTR2AReconciliation() {
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {months.map(m => (
-                        <SelectItem key={m.value} value={`${m.value}${uploadForm.financial_year.split('-')[1] || new Date().getFullYear()}`}>
-                          {m.label} {uploadForm.financial_year.split('-')[1] || new Date().getFullYear()}
+                        <SelectItem key={m.value} value={`${m.value}${periodYear(uploadForm.financial_year, m.value)}`}>
+                          {m.label} {periodYear(uploadForm.financial_year, m.value)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -296,12 +297,10 @@ export default function GSTR2AReconciliation() {
                 </div>
                 <div>
                   <Label htmlFor="financial_year">Financial Year *</Label>
-                  <Select value={uploadForm.financial_year} onValueChange={(v) => setUploadForm({...uploadForm, financial_year: v})}>
+                  <Select value={uploadForm.financial_year} onValueChange={(v) => setUploadForm({...uploadForm, financial_year: v, fp: uploadForm.fp.slice(0, 2) + periodYear(v, uploadForm.fp.slice(0, 2))})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
-                      <SelectItem value="2025-26">2025-26</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>

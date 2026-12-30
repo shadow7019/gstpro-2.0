@@ -8,9 +8,9 @@ import logging
 import sqlite3
 import aiosqlite
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import List, Optional, Dict, Any
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 import uuid
 from enum import Enum
 import json
@@ -25,9 +25,14 @@ from backend.config import BASE_DIR, DB_PATH
 
 from contextvars import ContextVar
 from backend.access import Accounts, Login
+from backend.estimate import estimate, NEW_BANDS
 from backend.services.filing_scheduler import FilingSchedulerService
 
 ledger = ContextVar("ledger")
+
+
+def utc_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def database():
@@ -90,7 +95,7 @@ class Expense(BaseModel):
     gst_calculation: GSTCalculation
     invoice_number: Optional[str] = None
     is_gst_applicable: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 class ExpenseCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
@@ -116,7 +121,7 @@ class Income(BaseModel):
     gst_calculation: GSTCalculation
     invoice_number: Optional[str] = None
     is_gst_applicable: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 class IncomeCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
@@ -165,7 +170,25 @@ class TaxRegime(str, Enum):
     NEW = "new"
 
 
-class ITRFilingRequest(BaseModel):
+class FiscalRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, str_strip_whitespace=True)
+    financial_year: str
+
+    @model_validator(mode="after")
+    def check_fiscal_year(self):
+        if not re.fullmatch(r"20[0-9]{2}-[0-9]{2}", self.financial_year):
+            raise ValueError("Expected financial year YYYY-YY")
+        start = int(self.financial_year[:4])
+        if int(self.financial_year[-2:]) != (start + 1) % 100:
+            raise ValueError("Financial years must be consecutive")
+        period = getattr(self, "fp", None)
+        if period is not None and (not re.fullmatch(r"(0[1-9]|1[0-2])20[0-9]{2}", period)
+                                   or int(period[2:]) != start + (int(period[:2]) < 4)):
+            raise ValueError("Expected MMYYYY inside the financial year")
+        return self
+
+
+class ITRFilingRequest(FiscalRequest):
     form_type: ITRFormType
     financial_year: str  # e.g., "2024-25"
     assessment_year: str  # e.g., "2025-26"
@@ -214,7 +237,7 @@ class ITROldRegimeCalculation(BaseModel):
 class ITRNewRegimeCalculation(BaseModel):
     gross_total_income: float = 0.0
     # Standard deduction (75k for salary)
-    standard_deduction: float = 75000.0
+    standard_deduction: float = 0.0
     # Limited deductions
     sec_80ccd_2: float = 0.0  # Employer NPS
     sec_80cch: float = 0.0  # Agniveer
@@ -260,14 +283,14 @@ class GSTR1Item(BaseModel):
     cess: float = 0.0
 
 
-class GSTR1Request(BaseModel):
+class GSTR1Request(FiscalRequest):
     gstin: str
     fp: str  # Financial period (e.g., "012025")
     financial_year: str
     items: List[GSTR1Item] = []
 
 
-class GSTR3BRequest(BaseModel):
+class GSTR3BRequest(FiscalRequest):
     gstin: str
     fp: str
     financial_year: str
@@ -298,9 +321,11 @@ class GSTR3BRequest(BaseModel):
     tax_paid_cess: float = 0.0
 
 
-class GSTR9Request(BaseModel):
+class GSTR9Request(FiscalRequest):
     gstin: str
     financial_year: str
+    unclassified_supplies: float = 0
+    unclassified_itc: float = 0
     # Part II - Outward supplies
     b2b_supplies: float = 0.0
     b2c_supplies: float = 0.0
@@ -335,19 +360,19 @@ class TDSPayment(BaseModel):
     section: TDSSection
     deductee_pan: str
     deductee_name: str
-    amount_paid: float
-    tax_deducted: float
+    amount_paid: float = Field(gt=0, allow_inf_nan=False)
+    tax_deducted: float = Field(ge=0, allow_inf_nan=False)
     date_of_payment: date
     date_of_deduction: date
     certificate_number: Optional[str] = None
 
 
-class TDSReturnRequest(BaseModel):
+class TDSReturnRequest(FiscalRequest):
     tan: str
     financial_year: str
-    quarter: int  # 1, 2, 3, 4
+    quarter: int = Field(ge=1, le=4)
     form_type: str  # 24Q, 26Q, 27Q
-    payments: List[TDSPayment] = []
+    payments: List[TDSPayment] = Field(min_length=1)
 
 
 # Compliance Calendar
@@ -379,10 +404,10 @@ class ComplianceEvent(BaseModel):
     pan: Optional[str] = None
     completed: bool = False
     completed_at: Optional[datetime] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
-class ComplianceCalendarRequest(BaseModel):
+class ComplianceCalendarRequest(FiscalRequest):
     financial_year: str
     gstin: Optional[str] = None
     tan: Optional[str] = None
@@ -463,7 +488,7 @@ class ReconciliationResult(BaseModel):
     unmatched_purchase_invoices: List[Dict[str, Any]] = []
 
 
-class GSTR2AUploadRequest(BaseModel):
+class GSTR2AUploadRequest(FiscalRequest):
     """Upload GSTR-2A JSON from GST portal"""
     gstin: str
     fp: str
@@ -578,7 +603,7 @@ class IRNRecord(BaseModel):
     signed_invoice: str
     signed_qr_code: str
     status: str
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
@@ -678,7 +703,7 @@ class EWayBillRecord(BaseModel):
     tot_inv_val: float
     status: str
     qr_code: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
@@ -706,7 +731,7 @@ class DocumentAttachment(BaseModel):
     file_size: int
     file_data: str  # Base64 encoded
     description: Optional[str] = None
-    uploaded_at: datetime = Field(default_factory=datetime.utcnow)
+    uploaded_at: datetime = Field(default_factory=utc_now)
     uploaded_by: Optional[str] = None
 
 
@@ -729,8 +754,8 @@ class BusinessEntity(BaseModel):
     email: Optional[str] = None
     is_default: bool = False
     is_active: bool = True
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class EntityUserAccess(BaseModel):
@@ -740,7 +765,7 @@ class EntityUserAccess(BaseModel):
     entity_id: str
     role: str  # owner, admin, accountant, viewer
     permissions: List[str] = []
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
@@ -784,7 +809,7 @@ class ReconciliationMatch(BaseModel):
     gst_transaction_id: str
     match_type: str  # exact, amount_date, fuzzy, manual
     confidence: float  # 0-100
-    matched_at: datetime = Field(default_factory=datetime.utcnow)
+    matched_at: datetime = Field(default_factory=utc_now)
     matched_by: Optional[str] = None
 
 
@@ -804,7 +829,7 @@ class AuditLog(BaseModel):
     new_values: Optional[Dict[str, Any]] = None
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
@@ -814,17 +839,19 @@ class AuditLog(BaseModel):
 class ITCReversalRule(str, Enum):
     RULE_37 = "rule_37"  # Non-payment to supplier within 180 days
     RULE_39 = "rule_39"  # ISD distribution
-    RULE_42 = "rule_42"  # Capital goods - proportional reversal
-    RULE_43 = "rule_43"  # Input services - proportional reversal
+    RULE_42 = "rule_42"
+    RULE_43 = "rule_43"
 
 
-class ITCReversalRecord(BaseModel):
+class ITCReversalRecord(FiscalRequest):
     """ITC reversal calculation record"""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     entity_id: str
     rule: ITCReversalRule
     financial_year: str
     period: str  # month or quarter
+    proportion: float = Field(default=100, ge=0, le=100)
+    interstate: bool = False
     # Rule 37 specific
     supplier_gstin: Optional[str] = None
     invoice_number: Optional[str] = None
@@ -844,7 +871,7 @@ class ITCReversalRecord(BaseModel):
     total_itc_reversed: float = 0.0
     reversal_date: date
     reason: str
-    calculated_at: datetime = Field(default_factory=datetime.utcnow)
+    calculated_at: datetime = Field(default_factory=utc_now)
     reviewed: bool = False
     reviewed_by: Optional[str] = None
     reviewed_at: Optional[datetime] = None
@@ -854,7 +881,7 @@ class ITCReversalRecord(BaseModel):
 # REFUND TRACKING MODELS
 # ==========================================
 
-class RefundApplication(BaseModel):
+class RefundApplication(FiscalRequest):
     """GST Refund application (RFD-01)"""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     entity_id: str
@@ -874,15 +901,15 @@ class RefundApplication(BaseModel):
     sanctioned_date: Optional[date] = None
     payment_date: Optional[date] = None
     rejection_reason: Optional[str] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
 # LUT/BOND MODELS
 # ==========================================
 
-class LUTBondRecord(BaseModel):
+class LUTBondRecord(FiscalRequest):
     """Letter of Undertaking / Bond for exporters"""
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     entity_id: str
@@ -897,8 +924,8 @@ class LUTBondRecord(BaseModel):
     arn_date: Optional[date] = None
     valid_from: date
     valid_upto: date
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 # ==========================================
@@ -916,7 +943,7 @@ class CAAccountantAccess(BaseModel):
     entity_id: str
     permissions: List[str] = []  # view, export, generate, file
     status: str = "pending"  # pending, active, revoked
-    invited_at: datetime = Field(default_factory=datetime.utcnow)
+    invited_at: datetime = Field(default_factory=utc_now)
     accepted_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
 
@@ -1474,7 +1501,7 @@ async def create_expense(expense_data: ExpenseCreate):
         )
         
         expense = Expense(
-            **expense_data.dict(),
+            **expense_data.model_dump(),
             gst_calculation=gst_calc
         )
         
@@ -1487,7 +1514,7 @@ async def create_expense(expense_data: ExpenseCreate):
             ''', (
                 expense.id, expense.date.isoformat(), expense.description, expense.category.value,
                 expense.base_amount, expense.vendor_name, expense.vendor_state, expense.user_state,
-                json.dumps(expense.gst_calculation.dict()), expense.invoice_number,
+                json.dumps(expense.gst_calculation.model_dump()), expense.invoice_number,
                 expense.is_gst_applicable, expense.created_at.isoformat(), expense.vendor_gstin
             ))
             await db.commit()
@@ -1546,7 +1573,7 @@ async def create_income(income_data: IncomeCreate):
         )
         
         income = Income(
-            **income_data.dict(),
+            **income_data.model_dump(),
             gst_calculation=gst_calc
         )
         
@@ -1559,7 +1586,7 @@ async def create_income(income_data: IncomeCreate):
             ''', (
                 income.id, income.date.isoformat(), income.description, income.base_amount,
                 income.client_name, income.client_state, income.user_state,
-                json.dumps(income.gst_calculation.dict()), income.invoice_number,
+                json.dumps(income.gst_calculation.model_dump()), income.invoice_number,
                 income.is_gst_applicable, income.created_at.isoformat()
             ))
             await db.commit()
@@ -1679,7 +1706,7 @@ async def get_tax_advice(request: TaxAdviceRequest):
                 INSERT INTO tax_consultations (session_id, query, response, timestamp, user_context)
                 VALUES (?, ?, ?, ?, ?)
             ''', (
-                session_id, request.query, advice, datetime.utcnow().isoformat(),
+                session_id, request.query, advice, utc_now().isoformat(),
                 json.dumps(request.user_context or {})
             ))
             await db.commit()
@@ -1869,6 +1896,13 @@ async def calculate_itr(request: ITRFilingRequest):
     """Calculate ITR for both old and new tax regimes"""
     try:
         # Get income and expense data for the financial year
+        if request.financial_year not in NEW_BANDS:
+            raise HTTPException(422, "Unsupported estimate year")
+        year = int(request.financial_year[:4]) + 1
+        if request.assessment_year != f"{year}-{str(year+1)[2:]}":
+            raise HTTPException(422, "Assessment year must follow the financial year")
+        if request.dob >= date(year, 3, 31):
+            raise HTTPException(422, "Check date of birth")
         fy_start = datetime.strptime(request.financial_year.split('-')[0] + '-04-01', '%Y-%m-%d')
         fy_end = datetime.strptime(str(int(request.financial_year.split('-')[0]) + 1) + '-03-31', '%Y-%m-%d')
         
@@ -1890,128 +1924,15 @@ async def calculate_itr(request: ITRFilingRequest):
                 expense_rows = await cursor.fetchall()
         
         # Calculate gross income
-        total_income = 0.0
-        for row in income_rows:
-            gst_calc = json.loads(row[7])
-            total_income += gst_calc.get('total_amount', 0)
-        
-        # Calculate business expenses
-        total_expenses = 0.0
-        for row in expense_rows:
-            gst_calc = json.loads(row[8])
-            total_expenses += gst_calc.get('total_amount', 0)
-        
-        # Calculate GST paid (ITC)
-        total_itc = 0.0
-        for row in expense_rows:
-            gst_calc = json.loads(row[8])
-            total_itc += gst_calc.get('total_gst', 0)
-        
-        gross_total_income = total_income
-        
-        # OLD REGIME CALCULATION
+        total_income = round(sum(row[3] for row in income_rows), 2)
+        total_expenses = round(sum(row[4] for row in expense_rows), 2)
+        gross_total_income = max(0, round(total_income - total_expenses, 2))
+        age = year - request.dob.year - ((request.dob.month, request.dob.day) > (3, 31))
         old_calc = ITROldRegimeCalculation()
-        old_calc.gross_total_income = gross_total_income
-        
-        # Standard deductions for old regime
-        # Note: In real implementation, these would come from user input
-        old_calc.sec_80c = min(150000.0, 150000.0)  # Max 1.5L
-        old_calc.sec_80d = min(25000.0, 25000.0)  # Health insurance
-        old_calc.sec_80e = 0.0  # Education loan
-        old_calc.sec_80g = 0.0  # Donations
-        old_calc.sec_80tta = min(10000.0, 10000.0)  # Savings interest
-        old_calc.sec_80ttb = 0.0  # Senior citizen
-        
-        old_calc.total_deductions = (
-            old_calc.sec_80c + old_calc.sec_80ccc + old_calc.sec_80ccd +
-            old_calc.sec_80d + old_calc.sec_80dd + old_calc.sec_80e +
-            old_calc.sec_80g + old_calc.sec_80tta + old_calc.sec_80ttb
-        )
-        
-        old_calc.net_taxable_income = max(0, old_calc.gross_total_income - old_calc.total_deductions)
-        
-        # Old regime tax slabs (FY 2024-25)
-        taxable = old_calc.net_taxable_income
-        if taxable <= 250000:
-            old_calc.tax_payable = 0
-        elif taxable <= 500000:
-            old_calc.tax_payable = (taxable - 250000) * 0.05
-        elif taxable <= 1000000:
-            old_calc.tax_payable = 12500 + (taxable - 500000) * 0.20
-        else:
-            old_calc.tax_payable = 112500 + (taxable - 1000000) * 0.30
-        
-        # Rebate u/s 87A
-        if taxable <= 500000:
-            old_calc.rebate_87a = min(old_calc.tax_payable, 12500)
-        else:
-            old_calc.rebate_87a = 0
-        
-        old_calc.tax_after_rebate = max(0, old_calc.tax_payable - old_calc.rebate_87a)
-        
-        # Surcharge
-        if old_calc.tax_after_rebate > 5000000:
-            old_calc.surcharge = old_calc.tax_after_rebate * 0.10
-        elif old_calc.tax_after_rebate > 10000000:
-            old_calc.surcharge = old_calc.tax_after_rebate * 0.15
-        elif old_calc.tax_after_rebate > 20000000:
-            old_calc.surcharge = old_calc.tax_after_rebate * 0.25
-        elif old_calc.tax_after_rebate > 50000000:
-            old_calc.surcharge = old_calc.tax_after_rebate * 0.37
-        else:
-            old_calc.surcharge = 0
-        
-        old_calc.cess = (old_calc.tax_after_rebate + old_calc.surcharge) * 0.04
-        old_calc.total_tax_liability = old_calc.tax_after_rebate + old_calc.surcharge + old_calc.cess
-        
-        # NEW REGIME CALCULATION
         new_calc = ITRNewRegimeCalculation()
-        new_calc.gross_total_income = gross_total_income
-        new_calc.standard_deduction = 75000  # Standard deduction for salary
-        new_calc.sec_80ccd_2 = 0  # Employer NPS
-        new_calc.sec_80cch = 0  # Agniveer
-        
-        new_calc.total_deductions = new_calc.standard_deduction + new_calc.sec_80ccd_2 + new_calc.sec_80cch
-        new_calc.net_taxable_income = max(0, new_calc.gross_total_income - new_calc.total_deductions)
-        
-        # New regime tax slabs (FY 2024-25)
-        taxable_new = new_calc.net_taxable_income
-        if taxable_new <= 300000:
-            new_calc.tax_payable = 0
-        elif taxable_new <= 700000:
-            new_calc.tax_payable = (taxable_new - 300000) * 0.05
-        elif taxable_new <= 1000000:
-            new_calc.tax_payable = 20000 + (taxable_new - 700000) * 0.10
-        elif taxable_new <= 1200000:
-            new_calc.tax_payable = 50000 + (taxable_new - 1000000) * 0.15
-        elif taxable_new <= 1500000:
-            new_calc.tax_payable = 80000 + (taxable_new - 1200000) * 0.20
-        else:
-            new_calc.tax_payable = 140000 + (taxable_new - 1500000) * 0.30
-        
-        # Rebate u/s 87A (new regime)
-        if taxable_new <= 700000:
-            new_calc.rebate_87a = min(new_calc.tax_payable, 25000)
-        else:
-            new_calc.rebate_87a = 0
-        
-        new_calc.tax_after_rebate = max(0, new_calc.tax_payable - new_calc.rebate_87a)
-        
-        # Surcharge (new regime)
-        if new_calc.tax_after_rebate > 5000000:
-            new_calc.surcharge = new_calc.tax_after_rebate * 0.10
-        elif new_calc.tax_after_rebate > 10000000:
-            new_calc.surcharge = new_calc.tax_after_rebate * 0.15
-        elif new_calc.tax_after_rebate > 20000000:
-            new_calc.surcharge = new_calc.tax_after_rebate * 0.25
-        elif new_calc.tax_after_rebate > 50000000:
-            new_calc.surcharge = new_calc.tax_after_rebate * 0.37
-        else:
-            new_calc.surcharge = 0
-        
-        new_calc.cess = (new_calc.tax_after_rebate + new_calc.surcharge) * 0.04
-        new_calc.total_tax_liability = new_calc.tax_after_rebate + new_calc.surcharge + new_calc.cess
-        
+        old_bands = estimate(old_calc, gross_total_income, request.financial_year, age, False)
+        new_bands = estimate(new_calc, gross_total_income, request.financial_year, age, True)
+
         # Determine recommended regime
         recommended = TaxRegime.NEW if new_calc.total_tax_liability < old_calc.total_tax_liability else TaxRegime.OLD
         tax_savings = abs(old_calc.total_tax_liability - new_calc.total_tax_liability)
@@ -2032,13 +1953,14 @@ async def calculate_itr(request: ITRFilingRequest):
             "financial_year": request.financial_year,
             "assessment_year": request.assessment_year,
             "form_type": request.form_type.value,
-            "regime": recommended.value,
+            "regime": request.regime.value,
+            "bands": {"old": old_bands, "new": new_bands},
             "income": {
                 "gross_total": gross_total_income,
-                "business_income": gross_total_income - total_expenses,
+                "business_income": total_income - total_expenses,
             },
-            "old_regime": old_calc.dict(),
-            "new_regime": new_calc.dict(),
+            "old_regime": old_calc.model_dump(),
+            "new_regime": new_calc.model_dump(),
             "recommended_regime": recommended.value,
             "tax_savings": tax_savings,
         }
@@ -2056,8 +1978,8 @@ async def calculate_itr(request: ITRFilingRequest):
                 filing_id, request.form_type.value, request.financial_year, request.assessment_year,
                 request.regime.value, request.pan, request.aadhaar, request.name, request.dob.isoformat(),
                 request.mobile, request.email, request.address, request.city, request.state, request.pincode,
-                json.dumps(request.bank_accounts), json.dumps(old_calc.dict()), json.dumps(json_data),
-                'draft', datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                json.dumps(request.bank_accounts), json.dumps(old_calc.model_dump()), json.dumps(json_data),
+                'draft', utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -2171,7 +2093,7 @@ async def generate_gstr1(request: GSTR1Request):
             ''', (
                 return_id, "GSTR-1", request.gstin, request.fp, request.financial_year,
                 json.dumps([item.model_dump(mode="json") for item in items]), "draft",
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -2186,7 +2108,7 @@ async def generate_gstr1(request: GSTR1Request):
             "total_cgst": sum(i.cgst for i in items),
             "total_sgst": sum(i.sgst for i in items),
             "total_igst": sum(i.igst for i in items),
-            "items": [item.dict() for item in items],
+            "items": [item.model_dump() for item in items],
             "status": "draft"
         }
     except HTTPException:
@@ -2226,8 +2148,9 @@ async def generate_gstr3b(request: GSTR3BRequest):
         
         for row in income_rows:
             gst_calc = json.loads(row[0])
-            taxable_outward += gst_calc.get('base_amount', 0)
-            total_outward += gst_calc.get('total_amount', 0)
+            if gst_calc.get('gst_rate'):
+                taxable_outward += gst_calc.get('base_amount', 0)
+            total_outward += gst_calc.get('base_amount', 0)
             igst_liability += gst_calc.get('igst', 0)
             cgst_liability += gst_calc.get('cgst', 0)
             sgst_liability += gst_calc.get('sgst', 0)
@@ -2244,7 +2167,7 @@ async def generate_gstr3b(request: GSTR3BRequest):
         request.exempt_outward = exempt_outward
         request.total_outward = total_outward
         request.itc_available = total_itc
-        request.itc_net = total_itc
+        request.itc_net = total_itc - request.itc_reversed
         request.igst_liability = igst_liability
         request.cgst_liability = cgst_liability
         request.sgst_liability = sgst_liability
@@ -2259,8 +2182,8 @@ async def generate_gstr3b(request: GSTR3BRequest):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 return_id, "GSTR-3B", request.gstin, request.fp, request.financial_year,
-                json.dumps(request.dict()), "draft",
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                json.dumps(request.model_dump()), "draft",
+                utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -2269,7 +2192,7 @@ async def generate_gstr3b(request: GSTR3BRequest):
             "gstin": request.gstin,
             "fp": request.fp,
             "financial_year": request.financial_year,
-            "data": request.dict(),
+            "data": request.model_dump(),
             "status": "draft"
         }
     except HTTPException:
@@ -2301,40 +2224,16 @@ async def generate_gstr9(request: GSTR9Request):
                 expense_rows = await cursor.fetchall()
         
         # Calculate annual totals
-        b2b_supplies = 0.0
-        b2c_supplies = 0.0
-        export_supplies = 0.0
-        exempt_supplies = 0.0
-        itc_on_inputs = 0.0
-        itc_on_capital_goods = 0.0
-        itc_on_input_services = 0.0
-        total_itc = 0.0
-        
-        for row in income_rows:
-            gst_calc = json.loads(row[0])
-            amount = gst_calc.get('total_amount', 0)
-            if gst_calc.get('is_interstate', False):
-                b2b_supplies += amount
-            else:
-                b2c_supplies += amount
-        
-        for row in expense_rows:
-            gst_calc = json.loads(row[0])
-            total_itc += gst_calc.get('total_gst', 0)
-            # Simplified categorization
-            itc_on_inputs += gst_calc.get('total_gst', 0) * 0.4
-            itc_on_capital_goods += gst_calc.get('total_gst', 0) * 0.3
-            itc_on_input_services += gst_calc.get('total_gst', 0) * 0.3
-        
-        request.b2b_supplies = b2b_supplies
-        request.b2c_supplies = b2c_supplies
-        request.export_supplies = export_supplies
-        request.exempt_supplies = exempt_supplies
-        request.itc_on_inputs = itc_on_inputs
-        request.itc_on_capital_goods = itc_on_capital_goods
-        request.itc_on_input_services = itc_on_input_services
-        request.total_itc = total_itc
-        
+        supplies = sum(json.loads(row[0])["base_amount"] for row in income_rows)
+        credits = sum(json.loads(row[0])["total_gst"] for row in expense_rows)
+        classified = request.b2b_supplies + request.b2c_supplies + request.export_supplies + request.exempt_supplies
+        allocated = request.itc_on_inputs + request.itc_on_capital_goods + request.itc_on_input_services
+        request.unclassified_supplies = round(supplies - classified, 2)
+        request.unclassified_itc = round(credits - allocated, 2)
+        if min(request.unclassified_supplies, request.unclassified_itc) < 0:
+            raise HTTPException(422, "Allocations exceed ledger totals")
+        request.total_itc = round(credits, 2)
+
         # Save GSTR-9
         return_id = str(uuid.uuid4())
         async with aiosqlite.connect(database()) as db:
@@ -2344,8 +2243,8 @@ async def generate_gstr9(request: GSTR9Request):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 return_id, "GSTR-9", request.gstin, "ANNUAL", request.financial_year,
-                json.dumps(request.dict()), "draft",
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                json.dumps(request.model_dump()), "draft",
+                utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -2353,7 +2252,7 @@ async def generate_gstr9(request: GSTR9Request):
             "id": return_id,
             "gstin": request.gstin,
             "financial_year": request.financial_year,
-            "data": request.dict(),
+            "data": request.model_dump(),
             "status": "draft"
         }
     except HTTPException:
@@ -2410,8 +2309,8 @@ async def generate_tds_return(request: TDSReturnRequest):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 return_id, request.tan, request.financial_year, request.quarter,
-                request.form_type, json.dumps([p.dict() for p in request.payments]),
-                "draft", datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                request.form_type, json.dumps([p.model_dump(mode="json") for p in request.payments]),
+                "draft", utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -2427,7 +2326,7 @@ async def generate_tds_return(request: TDSReturnRequest):
             "total_payments": len(request.payments),
             "total_amount": total_amount,
             "total_tax_deducted": total_tax,
-            "payments": [p.dict() for p in request.payments],
+            "payments": [p.model_dump() for p in request.payments],
             "status": "draft"
         }
     except HTTPException:
@@ -2489,36 +2388,16 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
         ]
         
         for month_name, month_num, year in months:
-            # GSTR-1 (quarterly for turnover < 1.5Cr, else monthly)
-            if month_num in [4, 7, 10, 1]:  # Quarterly
-                due = date(year, month_num, 13)  # 13th of following month
-                events.append(ComplianceEvent(
-                    event_type=ComplianceEventType.GSTR1,
-                    title=f"GSTR-1 for {month_name} {year}",
-                    description="Quarterly outward supplies return",
-                    due_date=due,
-                    financial_year=request.financial_year,
-                    period=f"{month_name} {year}",
-                    is_recurring=True,
-                    recurrence_pattern="quarterly",
-                    gstin=request.gstin
-                ))
-            else:  # Monthly
-                due = date(year, month_num, 11)
-                events.append(ComplianceEvent(
-                    event_type=ComplianceEventType.GSTR1,
-                    title=f"GSTR-1 for {month_name} {year}",
-                    description="Monthly outward supplies return",
-                    due_date=due,
-                    financial_year=request.financial_year,
-                    period=f"{month_name} {year}",
-                    is_recurring=True,
-                    recurrence_pattern="monthly",
-                    gstin=request.gstin
-                ))
-            
+            following = date(year + (month_num == 12), month_num % 12 + 1, 1)
+            events.append(ComplianceEvent(
+                event_type=ComplianceEventType.GSTR1, title=f"GSTR-1 for {month_name} {year}",
+                description="Monthly outward supplies return", due_date=following.replace(day=11),
+                financial_year=request.financial_year, period=f"{month_name} {year}",
+                is_recurring=True, recurrence_pattern="monthly", gstin=request.gstin
+            ))
+
             # GSTR-3B (monthly, due 20th)
-            due = date(year, month_num, 20)
+            due = following.replace(day=20)
             events.append(ComplianceEvent(
                 event_type=ComplianceEventType.GSTR3B,
                 title=f"GSTR-3B for {month_name} {year}",
@@ -2604,16 +2483,16 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
         
         # TDS Returns (quarterly)
         tds_quarters = [
-            (1, (4, 30, fy_end_year), "Q1 (Apr-Jun)"),
-            (2, (7, 31, fy_end_year), "Q2 (Jul-Sep)"),
-            (3, (10, 31, fy_end_year), "Q3 (Oct-Dec)"),
-            (4, (1, 31, fy_end_year + 1), "Q4 (Jan-Mar)")
+            (1, (7, 31, fy_start_year), "Q1 (Apr-Jun)"),
+            (2, (10, 31, fy_start_year), "Q2 (Jul-Sep)"),
+            (3, (1, 31, fy_end_year), "Q3 (Oct-Dec)"),
+            (4, (5, 31, fy_end_year), "Q4 (Jan-Mar)")
         ]
-        
+
         for quarter, (month, day, year), period in tds_quarters:
             events.append(ComplianceEvent(
                 event_type=ComplianceEventType.TDS_RETURN,
-                title=f"TDS Return Q{quarter} - Form 26Q",
+                title=f"TDS Return Q{quarter}",
                 description=f"Quarterly TDS return for {period}",
                 due_date=date(year, month, day),
                 financial_year=request.financial_year,
@@ -2623,35 +2502,43 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
                 tan=request.tan
             ))
             
-            # TDS Payment (7th of next month)
-            payment_due = date(year, month, 7)
+        for label, month, year in months:
             events.append(ComplianceEvent(
-                event_type=ComplianceEventType.TDS_PAYMENT,
-                title=f"TDS Payment for Q{quarter}",
-                description=f"TDS deposit for {period}",
-                due_date=payment_due,
-                financial_year=request.financial_year,
-                period=period,
-                is_recurring=True,
-                recurrence_pattern="quarterly",
-                tan=request.tan
+                event_type=ComplianceEventType.TDS_PAYMENT, title=f"TDS Payment for {label} {year}",
+                description="Monthly deposit estimate for regular non-government deductors",
+                due_date=date(year + (month == 12), month % 12 + 1, 30 if month == 3 else 7),
+                financial_year=request.financial_year, period=f"{label} {year}",
+                is_recurring=True, recurrence_pattern="monthly", tan=request.tan
             ))
-        
-        # Save events to database
-        for event in events:
-            async with aiosqlite.connect(database()) as db:
-                await db.execute('''
+
+        async with aiosqlite.connect(database()) as db:
+            await db.execute("BEGIN IMMEDIATE")
+            for event in events:
+                existing = await db.execute_fetchall("""
+                    SELECT id, completed, completed_at FROM compliance_events
+                    WHERE event_type=? AND period=? AND financial_year=?
+                    AND gstin IS ? AND tan IS ? AND pan IS ?
+                    ORDER BY completed DESC LIMIT 1
+                """, (event.event_type.value, event.period, event.financial_year, event.gstin, event.tan, event.pan))
+                if existing:
+                    event.id, done, completed = existing[0]
+                    event.completed = bool(done)
+                    event.completed_at = datetime.fromisoformat(completed) if completed else None
+                    await db.execute("UPDATE compliance_events SET due_date=?, title=?, recurrence_pattern=? WHERE id=?",
+                                     (event.due_date.isoformat(), event.title, event.recurrence_pattern, event.id))
+                    continue
+                await db.execute("""
                     INSERT INTO compliance_events 
                     (id, event_type, title, description, due_date, financial_year, period,
                      is_recurring, recurrence_pattern, gstin, tan, pan, completed, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ''', (
+                """, (
                     event.id, event.event_type.value, event.title, event.description,
                     event.due_date.isoformat(), event.financial_year, event.period,
                     event.is_recurring, event.recurrence_pattern, event.gstin,
-                    event.tan, event.pan, event.completed, datetime.utcnow().isoformat()
+                    event.tan, event.pan, event.completed, utc_now().isoformat()
                 ))
-                await db.commit()
+            await db.commit()
         
         # Sort by due date
         events.sort(key=lambda e: e.due_date)
@@ -2735,7 +2622,7 @@ async def mark_compliance_complete(event_id: str):
                 UPDATE compliance_events 
                 SET completed = 1, completed_at = ?
                 WHERE id = ?
-            ''', (datetime.utcnow().isoformat(), event_id))
+            ''', (utc_now().isoformat(), event_id))
             await db.commit()
             
             if cursor.rowcount == 0:
@@ -2785,7 +2672,7 @@ async def upload_gstr2a(request: GSTR2AUploadRequest):
             INSERT INTO gstr2a_data (id, gstin, fp, financial_year, json_data, uploaded_at)
             VALUES (?,?,?,?,?,?)
         """, (key, request.gstin, request.fp, request.financial_year,
-              json.dumps(request.json_data), datetime.utcnow().isoformat()))
+              json.dumps(request.json_data), utc_now().isoformat()))
         await db.commit()
     return {"upload_id": key, "total_invoices": len(invoices),
             "total_value": sum(i["invoice_value"] for i in invoices)}
@@ -2816,7 +2703,7 @@ async def upload_gstr2b(request: GSTR2AUploadRequest):
             INSERT INTO gstr2b_data (id, gstin, fp, financial_year, json_data, summary, uploaded_at)
             VALUES (?,?,?,?,?,?,?)
         """, (key, request.gstin, request.fp, request.financial_year,
-              json.dumps(request.json_data), summary, datetime.utcnow().isoformat()))
+              json.dumps(request.json_data), summary, utc_now().isoformat()))
         await db.commit()
     return {"upload_id": key, **totals}
 
@@ -2917,7 +2804,7 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
                 VALUES (?, ?, ?, ?, ?, ?)
             ''', (
                 result_id, gstin, fp, financial_year,
-                json.dumps(result.dict()), datetime.utcnow().isoformat()
+                json.dumps(result.model_dump()), utc_now().isoformat()
             ))
             await db.commit()
         
@@ -3267,7 +3154,7 @@ async def set_default_entity(entity_id: str):
         async with aiosqlite.connect(database()) as db:
             await db.execute('UPDATE business_entities SET is_default = 0 WHERE is_default = 1')
             cursor = await db.execute('UPDATE business_entities SET is_default = 1, updated_at = ? WHERE id = ? AND is_active = 1',
-                           (datetime.utcnow().isoformat(), entity_id))
+                           (utc_now().isoformat(), entity_id))
             if not cursor.rowcount:
                 raise HTTPException(404, "Active entity not found")
             await db.commit()
@@ -3456,7 +3343,7 @@ async def match_transactions(options: MatchOptions | ManualMatch):
                   gst_transaction_id, match_type, confidence, matched_at, matched_by)
                 VALUES (?,?,?,?,?,?,?,?)
             """, (str(uuid.uuid4()), bank_id, kind, key, "manual" if manual else "auto",
-                  100 if manual else 90, datetime.utcnow().isoformat(), "local" if manual else "system"))
+                  100 if manual else 90, utc_now().isoformat(), "local" if manual else "system"))
             matches.append({"bank_transaction_id": bank_id, "gst_transaction_id": key})
         if manual and not matches:
             raise HTTPException(409, "Unknown, already matched or incompatible transaction")
@@ -3534,35 +3421,29 @@ async def get_audit_logs(entity_id: str, resource_type: str = None, action: str 
 async def calculate_itc_reversal(record: ITCReversalRecord):
     """Calculate ITC reversal per CGST Rules"""
     try:
-        rule = record.rule
-        
-        if rule == ITCReversalRule.RULE_37:
-            # Rule 37: Non-payment to supplier within 180 days
-            # ITC reversed = Tax amount on invoices unpaid > 180 days
-            # Need: invoice_date, payment_date, tax amounts
-            pass  # Implemented in frontend with supplier payment tracking
-            
-        elif rule == ITCReversalRule.RULE_42:
-            # Rule 42: Capital goods - proportional reversal over 5 years
-            # Monthly reversal = (ITC on capital goods) / 60
-            if record.asset_value and record.gst_paid and record.useful_life_months:
-                monthly_reversal = record.gst_paid / record.useful_life_months
-                months_elapsed = record.months_used or 0
-                record.itc_reversed_cgst = monthly_reversal * months_elapsed / 2  # Assuming 50% CGST
-                record.itc_reversed_sgst = monthly_reversal * months_elapsed / 2
-                record.itc_reversed_igst = 0  # Capital goods usually interstate
-                record.total_itc_reversed = monthly_reversal * months_elapsed
-            
-        elif rule == ITCReversalRule.RULE_43:
-            # Rule 43: Input services - proportional reversal over useful life
-            if record.asset_value and record.gst_paid and record.useful_life_months:
-                monthly_reversal = record.gst_paid / record.useful_life_months
-                months_elapsed = record.months_used or 0
-                record.itc_reversed_cgst = monthly_reversal * months_elapsed / 2
-                record.itc_reversed_sgst = monthly_reversal * months_elapsed / 2
-                record.itc_reversed_igst = 0
-                record.total_itc_reversed = monthly_reversal * months_elapsed
-        
+        if not record.period.strip() or not record.gst_paid or record.gst_paid <= 0:
+            raise HTTPException(422, "Enter the period and eligible credit amount")
+        if record.rule == ITCReversalRule.RULE_37:
+            if not record.invoice_date or not record.supplier_gstin or not record.invoice_number:
+                raise HTTPException(422, "Supplier, invoice and date required")
+            record.days_overdue = (record.reversal_date - record.invoice_date).days - 180
+            if record.days_overdue <= 0:
+                raise HTTPException(422, "Invoice is within 180 days")
+        credit = record.gst_paid
+        if record.rule == ITCReversalRule.RULE_43:
+            record.useful_life_months = 60
+            if not record.months_used or not 1 <= record.months_used <= 60:
+                raise HTTPException(422, "Select between 1 and 60 months")
+            credit *= record.months_used / 60
+        record.total_itc_reversed = round(credit * record.proportion / 100, 2)
+        record.itc_reversed_cess = 0
+        record.itc_reversed_igst = record.total_itc_reversed if record.interstate else 0
+        split = record.total_itc_reversed - record.itc_reversed_igst
+        record.itc_reversed_cgst = round(split / 2, 2)
+        record.itc_reversed_sgst = round(split - record.itc_reversed_cgst, 2)
+        record.calculated_at = utc_now()
+        record.reviewed, record.reviewed_by, record.reviewed_at = False, None, None
+
         # Save record
         record_id = str(uuid.uuid4())
         async with aiosqlite.connect(database()) as db:
@@ -3585,7 +3466,7 @@ async def calculate_itc_reversal(record: ITCReversalRecord):
             ))
             await db.commit()
         
-        return {"message": "ITC reversal calculated", "id": record_id, "total_reversed": record.total_itc_reversed}
+        return {**record.model_dump(), "id": record_id, "total_reversed": record.total_itc_reversed}
     except HTTPException:
         raise
     except Exception as exc:
@@ -3650,7 +3531,7 @@ async def apply_refund(refund: RefundApplication):
                 refund_id, refund.entity_id, refund.gstin, refund.refund_type,
                 refund.financial_year, refund.period, refund.claim_amount,
                 refund.refund_reason, json.dumps(refund.bank_account), "draft",
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         return {"message": "Refund draft saved locally", "id": refund_id, "arn": None}
@@ -3719,7 +3600,7 @@ async def create_lut_bond(record: LUTBondRecord):
                 record.bond_number, record.bond_amount, json.dumps(record.bank_guarantee) if record.bank_guarantee else None,
                 record.status, record.arn, record.arn_date.isoformat() if record.arn_date else None,
                 record.valid_from.isoformat(), record.valid_upto.isoformat(),
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
+                utc_now().isoformat(), utc_now().isoformat()
             ))
             await db.commit()
         return {"message": "LUT/Bond created", "id": record_id}
@@ -3755,7 +3636,7 @@ async def get_lut_bond_records(entity_id: str, financial_year: str = None):
                 'financial_year': row[4], 'bond_number': row[5], 'bond_amount': row[6],
                 'bank_guarantee': json.loads(row[7]) if row[7] else None, 'status': row[8],
                 'arn': row[9], 'arn_date': row[10], 'valid_from': row[11], 'valid_upto': row[12],
-                'created_at': row[13], 'updated_at': row[13]
+                'created_at': row[13], 'updated_at': row[14]
             })
         return records
     except HTTPException:
@@ -3782,7 +3663,7 @@ async def invite_ca(access: CAAccountantAccess):
             ''', (
                 access_id, access.ca_user_id, access.ca_name, access.ca_email, access.ca_firm,
                 access.ca_membership_no, access.entity_id, json.dumps(access.permissions),
-                access.status, datetime.utcnow().isoformat()
+                "pending", utc_now().isoformat()
             ))
             await db.commit()
         
@@ -3829,7 +3710,7 @@ async def accept_ca_access(access_id: str):
         async with aiosqlite.connect(database()) as db:
             cursor = await db.execute('''
                 UPDATE ca_accountant_access SET status = 'active', accepted_at = ? WHERE id = ? AND status = 'pending'
-            ''', (datetime.utcnow().isoformat(), access_id))
+            ''', (utc_now().isoformat(), access_id))
             if not cursor.rowcount:
                 raise HTTPException(409, "No pending invitation")
             await db.commit()
@@ -3848,7 +3729,7 @@ async def accept_ca_access(access_id: str):
 @api_router.post("/compliance/import-export/start")
 async def start_import_export(job: Transfer):
     exporting = job.job_type == "export"
-    now = datetime.utcnow().isoformat()
+    now = utc_now().isoformat()
     key = str(uuid.uuid4())
     async with aiosqlite.connect(database()) as db:
         db.row_factory = aiosqlite.Row
@@ -3916,7 +3797,7 @@ async def get_import_export_jobs(entity_id: str = None):
         raise HTTPException(500, "Unable to process request") from exc
 
 
-class ReviewSchedule(BaseModel):
+class ReviewSchedule(FiscalRequest):
     entity_id: str = Field(min_length=1)
     gstin: str = Field(min_length=15, max_length=15)
     return_type: str = Field(pattern="^GSTR-(1|3B|9)$")

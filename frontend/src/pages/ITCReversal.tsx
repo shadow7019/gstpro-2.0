@@ -1,3 +1,4 @@
+import { years } from '@/utils/period'
 import { FileText, Save } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
@@ -19,8 +20,8 @@ import { formatCurrency, formatDate } from '@/utils/gstCalculation'
 const rules = [
   { value: 'rule_37', label: 'Rule 37 - Non-payment to supplier (>180 days)', description: 'ITC reversal for invoices unpaid to supplier beyond 180 days' },
   { value: 'rule_39', label: 'Rule 39 - ISD Distribution', description: 'ITC distribution by Input Service Distributor' },
-  { value: 'rule_42', label: 'Rule 42 - Capital Goods (5 years)', description: 'Proportional ITC reversal on capital goods over 5 years (60 months)' },
-  { value: 'rule_43', label: 'Rule 43 - Input Services', description: 'Proportional ITC reversal on input services over useful life' },
+  { value: 'rule_42', label: 'Rule 42 - Inputs and services', description: 'Common input and service credit' },
+  { value: 'rule_43', label: 'Rule 43 - Capital goods', description: 'Common credit allocation over 60 months' },
 ]
 
 const months = [
@@ -60,9 +61,9 @@ export default function ITCReversal() {
     days_overdue: 0,
     asset_type: 'capital_goods',
     asset_value: 0,
-    gst_paid: 0,
+    gst_paid: 0, proportion: 100, interstate: false,
     useful_life_months: 60,
-    months_used: 0,
+    months_used: 1,
     reversal_date: new Date().toISOString().split('T')[0],
     reason: '',
   })
@@ -102,13 +103,8 @@ export default function ITCReversal() {
     }
 
     if (formData.rule === 'rule_37') {
-      if (!formData.supplier_gstin || !formData.invoice_number || !formData.invoice_date || !formData.days_overdue) {
+      if (!formData.supplier_gstin || !formData.invoice_number || !formData.invoice_date) {
         toast.error('Please fill all Rule 37 fields')
-        return
-      }
-    } else if (['rule_42', 'rule_43'].includes(formData.rule)) {
-      if (!formData.asset_value || !formData.gst_paid || !formData.useful_life_months) {
-        toast.error('Please fill all asset fields')
         return
       }
     }
@@ -118,10 +114,10 @@ export default function ITCReversal() {
       const response = await fetch('/api/compliance/itc-reversal/calculate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({ ...formData, invoice_date: formData.invoice_date || null }),
       })
       
-      if (!response.ok) throw new Error('Calculation failed')
+      if (!response.ok) throw new Error(String((await response.json()).detail))
       
       const data = await response.json()
       setCalculatedReversal(data)
@@ -225,9 +221,7 @@ export default function ITCReversal() {
                   <Select value={formData.financial_year} onValueChange={(v) => setFormData({...formData, financial_year: v})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
-                      <SelectItem value="2025-26">2025-26</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -295,18 +289,6 @@ export default function ITCReversal() {
                         required
                       />
                     </div>
-                    <div>
-                      <Label htmlFor="days_overdue">Days Overdue *</Label>
-                      <Input
-                        id="days_overdue"
-                        type="number"
-                        min="181"
-                        value={formData.days_overdue}
-                        onChange={(e) => setFormData({...formData, days_overdue: parseInt(e.target.value) || 0})}
-                        placeholder="181"
-                        required
-                      />
-                    </div>
                     <div className="md:col-span-2">
                       <Label htmlFor="reason">Reason for Non-payment</Label>
                       <Input
@@ -320,147 +302,26 @@ export default function ITCReversal() {
                 </div>
               )}
 
-              {/* Rule 42/43 Fields */}
-              {(formData.rule === 'rule_42' || formData.rule === 'rule_43') && (
-                <div className="border-l-4 border-blue-500 pl-4">
-                  <h4 className="font-medium text-blue-800 mb-4 flex items-center gap-2">
-                    <Calculator className="h-5 w-5" />
-                    {formData.rule === 'rule_42' ? 'Rule 42: Capital Goods (5 Years / 60 Months)' : 'Rule 43: Input Services'}
-                  </h4>
-                  <p className="text-sm text-muted-foreground mb-4">
-                    {formData.rule === 'rule_42' 
-                      ? 'ITC on capital goods must be reversed proportionally over 5 years (60 months) from the month of availment.'
-                      : 'ITC on input services must be reversed proportionally over the useful life of the service contract/asset.'}
-                  </p>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <div>
-                      <Label htmlFor="asset_type">Asset/Service Type</Label>
-                      <Select value={formData.asset_type} onValueChange={(v) => setFormData({...formData, asset_type: v})}>
-                        <SelectTrigger><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="capital_goods">Capital Goods</SelectItem>
-                          <SelectItem value="input_services">Input Services</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div>
-                      <Label htmlFor="asset_value">Asset/Service Value (₹) *</Label>
-                      <Input
-                        id="asset_value"
-                        type="number"
-                        step="0.01"
-                        value={formData.asset_value}
-                        onChange={(e) => setFormData({...formData, asset_value: parseFloat(e.target.value) || 0})}
-                        placeholder="100000"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="gst_paid">Total GST Paid (₹) *</Label>
-                      <Input
-                        id="gst_paid"
-                        type="number"
-                        step="0.01"
-                        value={formData.gst_paid}
-                        onChange={(e) => setFormData({...formData, gst_paid: parseFloat(e.target.value) || 0})}
-                        placeholder="18000"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="useful_life_months">Useful Life (months) *</Label>
-                      <Input
-                        id="useful_life_months"
-                        type="number"
-                        min="1"
-                        value={formData.useful_life_months}
-                        onChange={(e) => setFormData({...formData, useful_life_months: parseInt(e.target.value) || 60})}
-                        placeholder="60"
-                        required
-                      />
-                    </div>
-                    <div>
-                      <Label htmlFor="months_used">Months Used *</Label>
-                      <Input
-                        id="months_used"
-                        type="number"
-                        min="0"
-                        value={formData.months_used}
-                        onChange={(e) => setFormData({...formData, months_used: parseInt(e.target.value) || 0})}
-                        placeholder="12"
-                        required
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <Label htmlFor="reason">Reason for Reversal</Label>
-                      <Input
-                        id="reason"
-                        value={formData.reason}
-                        onChange={(e) => setFormData({...formData, reason: e.target.value})}
-                        placeholder="End of useful life, asset disposal, service termination, etc."
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Calculate Button */}
-          <Card>
-            <CardHeader>
-              <CardTitle>Calculation Preview</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {formData.rule === 'rule_37' && (
-                  <>
-                    <Card>
-                      <CardHeader><CardTitle>Rule 37 Reversal</CardTitle></CardHeader>
-                      <CardContent>
-                        <p className="text-sm text-muted-foreground">Invoice: {formData.invoice_number}</p>
-                        <p className="text-sm text-muted-foreground">Supplier: {formData.supplier_gstin}</p>
-                        <p className="text-sm text-muted-foreground">Days Overdue: {formData.days_overdue}</p>
-                        <p className="text-lg font-bold text-amber-600">
-                          Full ITC on invoice reversed
-                        </p>
-                      </CardContent>
-                    </Card>
-                  </>
-                )}
-                {(formData.rule === 'rule_42' || formData.rule === 'rule_43') && formData.gst_paid && formData.useful_life_months && (
-                  <>
-                    <Card>
-                      <CardHeader><CardTitle>Monthly Reversal</CardTitle></CardHeader>
-                      <CardContent>
-                        <p className="text-2xl font-bold text-blue-600">
-                          {formatCurrency(formData.gst_paid / formData.useful_life_months)}
-                        </p>
-                        <p className="text-sm text-muted-foreground">Per month</p>
-                      </CardContent>
-                    </Card>
-                    <Card>
-                      <CardHeader><CardTitle>Total Reversal</CardTitle></CardHeader>
-                      <CardContent>
-                        <p className="text-2xl font-bold text-red-600">
-                          {formatCurrency((formData.gst_paid / formData.useful_life_months) * formData.months_used)}
-                        </p>
-                        <p className="text-sm text-muted-foreground">For {formData.months_used} months used</p>
-                      </CardContent>
-                    </Card>
-                    <Card>
-                      <CardHeader><CardTitle>Remaining ITC</CardTitle></CardHeader>
-                      <CardContent>
-                        <p className="text-2xl font-bold text-green-600">
-                          {formatCurrency(formData.gst_paid - (formData.gst_paid / formData.useful_life_months) * formData.months_used)}
-                        </p>
-                        <p className="text-sm text-muted-foreground">{formData.useful_life_months - formData.months_used} months remaining</p>
-                      </CardContent>
-                    </Card>
-                  </>
-                )}
+              <div className="grid gap-4 md:grid-cols-2">
+                <label>Credit basis (INR)
+                  <Input id="gst_paid" type="number" min="0.01" step="0.01" value={formData.gst_paid}
+                    onChange={e => setFormData({...formData, gst_paid: Number(e.target.value)})} />
+                </label>
+                <label>{formData.rule === 'rule_37' ? 'Unpaid share' : 'Share to reverse'} (%)
+                  <Input id="proportion" type="number" min="0" max="100" step="0.01" value={formData.proportion}
+                    onChange={e => setFormData({...formData, proportion: Number(e.target.value)})} />
+                </label>
+                {formData.rule === 'rule_43' && <label>Months included (1 to 60)
+                  <Input id="months_used" type="number" min="1" max="60" value={formData.months_used}
+                    onChange={e => setFormData({...formData, months_used: Number(e.target.value)})} />
+                </label>}
+                <label><input type="checkbox" checked={formData.interstate}
+                  onChange={e => setFormData({...formData, interstate: e.target.checked})} /> IGST credit</label>
+                {formData.rule !== 'rule_37' && <label>Reason
+                  <Input value={formData.reason} onChange={e => setFormData({...formData, reason: e.target.value})} />
+                </label>}
               </div>
-
+              <p className="text-sm text-muted-foreground">Estimate only. Enter eligible credit and the share from your records. Excludes interest, cess and annual adjustments.</p>
               <Button 
                 onClick={handleCalculate} 
                 disabled={loading}

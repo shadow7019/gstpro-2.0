@@ -101,8 +101,8 @@ const taxRegimes: TaxRegime[] = [
   { value: 'old', label: 'Old Tax Regime' },
 ]
 
-const currentFY = '2024-25'
-const currentAY = '2025-26'
+const currentFY = '2025-26'
+const currentAY = '2026-27'
 
 export default function ITRFiling() {
   const [loading, setLoading] = useState(false)
@@ -184,25 +184,12 @@ export default function ITRFiling() {
   }
 
   const renderTaxSlabs = (regime: 'old' | 'new') => {
-    if (regime === 'old') {
-      return [
-        { slab: 'Up to ₹2.5L', rate: 'Nil' },
-        { slab: '₹2.5L - ₹5L', rate: '5%' },
-        { slab: '₹5L - ₹10L', rate: '20%' },
-        { slab: 'Above ₹10L', rate: '30%' },
-      ]
-    } else {
-      return [
-        { slab: 'Up to ₹3L', rate: 'Nil' },
-        { slab: '₹3L - ₹7L', rate: '5%' },
-        { slab: '₹7L - ₹10L', rate: '10%' },
-        { slab: '₹10L - ₹12L', rate: '15%' },
-        { slab: '₹12L - ₹15L', rate: '20%' },
-        { slab: 'Above ₹15L', rate: '30%' },
-      ]
-    }
+    const bands: number[][] = calculation?.json_data?.bands?.[regime] ?? []
+    return bands.map(([low, rate], i) => ({
+      slab: formatCurrency(low) + (bands[i + 1] ? ' to ' + formatCurrency(bands[i + 1][0]) : ' and above'),
+      rate: rate + '%'
+    }))
   }
-
 
   return (
     <div className="space-y-6">
@@ -229,6 +216,7 @@ export default function ITRFiling() {
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <p className="text-sm mb-4">Resident individual estimate based on net ledger income before GST. Excludes personal deductions, special-rate income and loss carryforwards. No return will be submitted.</p>
           <form onSubmit={(e) => { e.preventDefault(); handleCalculate(); }} className="space-y-6">
             {/* Form Selection */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -251,7 +239,11 @@ export default function ITRFiling() {
               
               <div>
                 <Label htmlFor="financial_year">Financial Year *</Label>
-                <Select value={formData.financial_year} onValueChange={(v) => setFormData({...formData, financial_year: v})}>
+                <Select value={formData.financial_year} onValueChange={(v) => {
+                  const start = Number(v.slice(0, 4))
+                  setFormData({...formData, financial_year: v, assessment_year: String(start + 1) + '-' + String(start + 2).slice(-2)})
+                  setCalculation(null)
+                }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="2023-24">2023-24</SelectItem>
@@ -404,7 +396,7 @@ export default function ITRFiling() {
               <Separator className="my-6" />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div>
-                  <h5 className="font-medium mb-3">Old Regime Slabs (FY 2024-25)</h5>
+                  <h5 className="font-medium mb-3">Old Regime Slabs (FY {calculation.json_data.financial_year})</h5>
                   <Table className="text-sm">
                     <TableHeader><TableRow><TableHead>Income Slab</TableHead><TableHead>Rate</TableHead></TableRow></TableHeader>
                     <TableBody>
@@ -415,7 +407,7 @@ export default function ITRFiling() {
                   </Table>
                 </div>
                 <div>
-                  <h5 className="font-medium mb-3">New Regime Slabs (FY 2024-25)</h5>
+                  <h5 className="font-medium mb-3">New Regime Slabs (FY {calculation.json_data.financial_year})</h5>
                   <Table className="text-sm">
                     <TableHeader><TableRow><TableHead>Income Slab</TableHead><TableHead>Rate</TableHead></TableRow></TableHeader>
                     <TableBody>

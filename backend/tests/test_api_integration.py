@@ -388,3 +388,70 @@ def test_supplier_reconciliation_and_audit(client):
     assert result["matched_count"] == 1
     assert result["itc_available_gstr2b"] == 9
     assert not result["discrepancies"]
+
+
+def test_fiscal_drafts(client):
+    profile = dict(form_type="ITR-3", financial_year="2025-26", assessment_year="2026-27",
+                   pan="ABCDE1234F", name="Test", dob="1980-05-01", mobile="9000000000",
+                   email="example@example.invalid", address="A", city="B", state="C", pincode="560001")
+    assert client.post("/api/compliance/itr/calculate", json=dict(profile, assessment_year="2025-26")).status_code == 422
+    client.post("/api/income", json=dict(description="Services", base_amount=1500200, date="2025-12-31"))
+    client.post("/api/expenses", json=dict(description="Equipment", category="equipment",
+                                          base_amount=200, date="2025-12-31"))
+    estimate = client.post("/api/compliance/itr/calculate", json=profile).json()
+    assert estimate["new_regime"]["net_taxable_income"] == 1500000
+    assert estimate["new_regime"]["total_tax_liability"] == 109200
+    assert estimate["old_regime"]["total_deductions"] == 0
+    assert len(client.get("/api/compliance/itr/filings").json()) == 1
+    period = dict(gstin="29ABCDE1234F1Z1", financial_year="2025-26")
+    path = "/api/compliance/gst/"
+    assert client.post(path+"gstr3b", json=dict(period, fp="122026")).status_code == 422
+    draft = client.post(path+"gstr3b", json=dict(period, fp="122025")).json()["data"]
+    assert draft["exempt_outward"] == 0 and draft["total_outward"] == 1500200
+    annual = client.post(path+"gstr9", json=period).json()["data"]
+    assert annual["unclassified_itc"] == 36 and annual["unclassified_supplies"] == 1500200
+    assert annual["b2b_supplies"] == annual["itc_on_capital_goods"] == 0
+
+
+def test_repeat_calendar_keeps_completed_and_due_dates(client):
+    path = "/api/compliance/calendar"
+    year = {"financial_year": "2025-26"}
+    events = client.post(path, json=year).json()["events"]
+    march = next(e for e in events if e["title"] == "GSTR-1 for Mar 2026")
+    assert march["due_date"] == "2026-04-11"
+    assert client.patch(path + "/" + march["id"] + "/complete").is_success
+    client.post(path, json=year).raise_for_status()
+    again = client.get(path, params=year).json()["events"]
+    assert len(events) == len(again)
+    assert next(e for e in again if e["id"] == march["id"])["completed"]
+    assert {e["due_date"] for e in again if e["event_type"] == "TDS Return"} == {
+        "2025-07-31", "2025-10-31", "2026-01-31", "2026-05-31"}
+    assert client.post(path, json={"financial_year": "2026-25"}).status_code == 422
+
+
+@pytest.mark.parametrize("rule,expected", [("rule_37", 300), ("rule_39", 300), ("rule_42", 300), ("rule_43", 15)])
+def test_credit_estimate(client, rule, expected):
+    path = "/api/compliance/itc-reversal/"
+    row = dict(entity_id="local", rule=rule, period="March", financial_year="2025-26",
+               reversal_date="2026-03-31", invoice_date="2025-04-01", invoice_number="1",
+               supplier_gstin="29ABCDE1234F1Z1", reason="Example", gst_paid=600,
+               proportion=50, months_used=3, interstate=True)
+    assert client.post(path+"calculate", json=row).json()["itc_reversed_igst"] == expected
+    saved = client.get(path+"records?entity_id=local").json()[0]
+    assert saved["total_itc_reversed"] == expected
+    assert client.post(path+"calculate", json=dict(row, proportion=101)).status_code == 422
+
+
+def test_tds_and_local_permissions(client):
+    path = "/api/compliance/"
+    payment = dict(section="194J", deductee_pan="ABCDE1234F", deductee_name="Test", amount_paid=10000,
+                   tax_deducted=1000, date_of_payment="2025-04-01", date_of_deduction="2025-04-01")
+    data = dict(tan="ABCD12345A", financial_year="2025-26", quarter=1, form_type="26Q", payments=[payment])
+    assert client.post(path+"tds/return", json=data).is_success
+    assert client.get(path+"tds/returns").json()[0]["return_data"][0]["date_of_payment"] == "2025-04-01"
+    invite = dict(ca_user_id="test", ca_email="test@example.invalid", ca_name="Reviewer", entity_id="local")
+    key = client.post(path+"ca/invite", json=invite).json()["id"]
+    access = path + "ca/access/" + key
+    assert client.patch(access+"/accept").is_success
+    assert client.patch(access+"/revoke").is_success
+    assert client.patch(access+"/accept").status_code == 409

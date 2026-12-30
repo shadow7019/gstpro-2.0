@@ -1,3 +1,4 @@
+import { years, periodYear } from '@/utils/period'
 import { useState, useEffect } from 'react'
 import { FileText, Download, AlertTriangle, TrendingUp } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -280,8 +281,8 @@ export default function GSTReturns() {
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {months.map(m => (
-                        <SelectItem key={m.value} value={`${m.value}${gstr1Form.financial_year.split('-')[1] || new Date().getFullYear()}`}>
-                          {m.label} {gstr1Form.financial_year.split('-')[1] || new Date().getFullYear()}
+                        <SelectItem key={m.value} value={`${m.value}${periodYear(gstr1Form.financial_year, m.value)}`}>
+                          {m.label} {periodYear(gstr1Form.financial_year, m.value)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -289,12 +290,10 @@ export default function GSTReturns() {
                 </div>
                 <div>
                   <Label htmlFor="financial_year">Financial Year *</Label>
-                  <Select value={gstr1Form.financial_year} onValueChange={(v) => setGstr1Form({...gstr1Form, financial_year: v})}>
+                  <Select value={gstr1Form.financial_year} onValueChange={(v) => setGstr1Form({...gstr1Form, financial_year: v, fp: gstr1Form.fp.slice(0, 2) + periodYear(v, gstr1Form.fp.slice(0, 2))})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
-                      <SelectItem value="2025-26">2025-26</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -472,8 +471,8 @@ export default function GSTReturns() {
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {months.map(m => (
-                        <SelectItem key={m.value} value={`${m.value}${gstr3bForm.financial_year.split('-')[1] || new Date().getFullYear()}`}>
-                          {m.label} {gstr3bForm.financial_year.split('-')[1] || new Date().getFullYear()}
+                        <SelectItem key={m.value} value={`${m.value}${periodYear(gstr3bForm.financial_year, m.value)}`}>
+                          {m.label} {periodYear(gstr3bForm.financial_year, m.value)}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -481,12 +480,10 @@ export default function GSTReturns() {
                 </div>
                 <div>
                   <Label htmlFor="financial_year3b">Financial Year *</Label>
-                  <Select value={gstr3bForm.financial_year} onValueChange={(v) => setGstr3bForm({...gstr3bForm, financial_year: v})}>
+                  <Select value={gstr3bForm.financial_year} onValueChange={(v) => setGstr3bForm({...gstr3bForm, financial_year: v, fp: gstr3bForm.fp.slice(0, 2) + periodYear(v, gstr3bForm.fp.slice(0, 2))})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
-                      <SelectItem value="2025-26">2025-26</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -618,9 +615,7 @@ export default function GSTReturns() {
                   <Select value={gstr9Form.financial_year} onValueChange={(v) => setGstr9Form({...gstr9Form, financial_year: v})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="2022-23">2022-23</SelectItem>
-                      <SelectItem value="2023-24">2023-24</SelectItem>
-                      <SelectItem value="2024-25">2024-25</SelectItem>
+                      {years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
@@ -678,6 +673,7 @@ export default function GSTReturns() {
                     <Card>
                       <CardHeader><CardTitle>ITC Breakdown</CardTitle></CardHeader>
                       <CardContent className="space-y-2">
+                        <p>Sales awaiting classification: {formatCurrency(gstr9Data.data.unclassified_supplies)}</p><p>Credit awaiting allocation: {formatCurrency(gstr9Data.data.unclassified_itc)}</p>
                         <div className="flex justify-between"><span>Inputs</span><span>{formatCurrency(gstr9Data.data.itc_on_inputs)}</span></div>
                         <div className="flex justify-between"><span>Capital Goods</span><span>{formatCurrency(gstr9Data.data.itc_on_capital_goods)}</span></div>
                         <div className="flex justify-between"><span>Input Services</span><span>{formatCurrency(gstr9Data.data.itc_on_input_services)}</span></div>
