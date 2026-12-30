@@ -3977,7 +3977,7 @@ async def local_requests(request: Request, call_next):
     return response
 
 
-dist = BASE_DIR / "frontend" / "dist"
+dist = Path(getattr(sys, "_MEIPASS", BASE_DIR)) / "frontend" / "dist"
 if (dist / "index.html").is_file():
     app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 

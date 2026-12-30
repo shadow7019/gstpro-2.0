@@ -1,18 +1,13 @@
-"""
-Configuration module - centralized configuration and paths
-"""
-
-from pathlib import Path
-import sys
+"""One database per source checkout or installed desktop user."""
 import os
+import sys
+from pathlib import Path
 
-# Get the directory where the executable or script is located
-if getattr(sys, 'frozen', False):
-    # Running as compiled executable
-    BASE_DIR = Path(sys.executable).parent
+BASE_DIR = Path(__file__).resolve().parent.parent
+if getattr(sys, "frozen", False):
+    data_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "GSTPro"
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 else:
-    # Running as script
-    BASE_DIR = Path(__file__).parent.parent
+    data_dir = BASE_DIR
 
-# Database path
-DB_PATH = Path(os.getenv("GST_DB_PATH") or BASE_DIR / "gst_data.db").expanduser().resolve()
+DB_PATH = Path(os.getenv("GST_DB_PATH") or data_dir / "gst_data.db").expanduser().resolve()

@@ -1,9 +1,7 @@
 fastapi==0.110.1
 uvicorn==0.25.0
 aiosqlite==0.21.0
-pydantic>=2.6.4
+pydantic==2.14.4
+APScheduler==3.11.4
+tzdata==2026.6
 pyinstaller==6.15.0
-python-dotenv>=1.0.1
-python-multipart>=0.0.9
-sqlalchemy==2.0.42
-APScheduler>=3.10,<4

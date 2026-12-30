@@ -1,11 +1,11 @@
-import requests
+import httpx as requests
 import sys
 import json
 from datetime import datetime, date
 from decimal import Decimal
 
 class GSTAPITester:
-    def __init__(self, base_url="https://bf9adca5-80dc-4e30-b992-553663319474.preview.emergentagent.com/api"):
+    def __init__(self, base_url="http://127.0.0.1:8001/api"):
         self.base_url = base_url
         self.tests_run = 0
         self.tests_passed = 0
