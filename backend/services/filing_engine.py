@@ -1,12 +1,13 @@
 """Review saved drafts. Only a government response can confirm a filing."""
 import json
 
-from backend.services.validation_engine import validation_engine
+from backend.services.validation_engine import ValidationEngine
 
 
 class FilingEngine:
-    async def initialize(self):
-        await validation_engine.initialize()
+    async def initialize(self, path):
+        self.validator = ValidationEngine()
+        await self.validator.initialize(path)
 
     async def review(self, db, schedule):
         rows = await db.execute_fetchall("""
@@ -21,7 +22,7 @@ class FilingEngine:
             data = {"items": data}
         if not isinstance(data, dict) or not data:
             return None, [{"code": "EMPTY", "message": "Empty or invalid draft"}]
-        errors = await validation_engine.validate_filing(schedule["return_type"], schedule["gstin"], data)
+        errors = await self.validator.validate_filing(schedule["return_type"], schedule["gstin"], data)
         return data, errors
 
 

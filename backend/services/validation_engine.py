@@ -11,7 +11,7 @@ from uuid import uuid4
 import re
 import json
 import logging
-from backend import config
+
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +22,8 @@ class ValidationEngine:
         self.rules_cache = {}
         self.master_data_cache = {}
     
-    async def initialize(self):
+    async def initialize(self, path):
+        self.path = path
         """Load validation rules and master data"""
         self.rules_cache.clear()
         await self._load_rules()
@@ -30,7 +31,7 @@ class ValidationEngine:
     
     async def _load_rules(self):
         """Load validation rules from database"""
-        async with aiosqlite.connect(str(config.DB_PATH)) as db:
+        async with aiosqlite.connect(str(self.path)) as db:
             async with db.execute(
                 "SELECT * FROM validation_rules WHERE is_active = 1"
             ) as cursor:
@@ -56,7 +57,7 @@ class ValidationEngine:
     async def _load_master_data(self):
         """Load master data for validation (HSN codes, State codes, GST slabs)"""
         # Load HSN codes
-        async with aiosqlite.connect(str(config.DB_PATH)) as db:
+        async with aiosqlite.connect(str(self.path)) as db:
             # Check if table exists first
             async with db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name='hsn_codes'"

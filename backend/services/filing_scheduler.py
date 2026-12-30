@@ -7,16 +7,19 @@ import aiosqlite
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from backend import config
+from backend.services.filing_engine import FilingEngine
 from backend.services.filing_engine import filing_engine
 
 logger = logging.getLogger(__name__)
 
 
 class FilingSchedulerService:
-    async def initialize(self):
+    async def initialize(self, path):
+        self.path = path
+        self.engine = FilingEngine()
+        await self.engine.initialize(path)
         self.scheduler = AsyncIOScheduler()
-        async with aiosqlite.connect(config.DB_PATH) as db:
+        async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             for row in await db.execute_fetchall("SELECT * FROM filing_schedules WHERE is_active=1"):
                 try:
@@ -39,7 +42,7 @@ class FilingSchedulerService:
         if (row["return_type"] == "GSTR-9") != (row["period"] == "ANNUAL"):
             raise ValueError("Wrong period")
         CronTrigger.from_crontab(row["cron_expression"], timezone=row["timezone"])
-        async with aiosqlite.connect(config.DB_PATH) as db:
+        async with aiosqlite.connect(self.path) as db:
             cur = await db.execute("""
                 INSERT INTO filing_schedules
                   (id, entity_id, gstin, return_type, financial_year, period, cron_expression,
@@ -55,7 +58,7 @@ class FilingSchedulerService:
         return row["id"]
 
     async def delete_schedule(self, key):
-        async with aiosqlite.connect(config.DB_PATH) as db:
+        async with aiosqlite.connect(self.path) as db:
             cur = await db.execute("UPDATE filing_schedules SET is_active=0 WHERE id=? AND is_active=1", (key,))
             await db.commit()
         if self.scheduler.get_job(key):
@@ -63,7 +66,7 @@ class FilingSchedulerService:
         return bool(cur.rowcount)
 
     async def trigger_filing_now(self, key):
-        async with aiosqlite.connect(config.DB_PATH) as db:
+        async with aiosqlite.connect(self.path) as db:
             db.row_factory = aiosqlite.Row
             await db.execute("BEGIN IMMEDIATE")
             rows = await db.execute_fetchall("""
@@ -75,7 +78,7 @@ class FilingSchedulerService:
             row = rows[0]
             job_id = str(uuid4())
             try:
-                payload, issues = await filing_engine.review(db, row)
+                payload, issues = await self.engine.review(db, row)
             except Exception:
                 logger.exception("Draft review failed")
                 payload, issues = None, [{"code": "REVIEW", "message": "Draft review failed"}]
