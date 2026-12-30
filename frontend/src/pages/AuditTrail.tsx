@@ -388,7 +388,7 @@ export default function AuditTrail() {
                       </TableCell>
                       <TableCell className="text-sm">
                         {log.user_id ? (
-                          <div className="font-mono text-xs">{log.user_id.slice(0, 12)}...</div>
+                          <div className="font-mono text-xs">{log.user_id}</div>
                         ) : (
                           <span className="text-muted-foreground text-xs">System</span>
                         )}

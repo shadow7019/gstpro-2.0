@@ -25,6 +25,9 @@ def test_workspace_boundaries(tmp_path, monkeypatch):
         assert client.delete("/api/income/" + row["id"], headers=b).status_code == 404
         assert client.post("/api/income", headers=viewer, json=data).status_code == 403
         assert client.get("/api/income", headers=viewer).json() == [row]
+        log = client.get("/api/compliance/audit-logs?entity_id=local", headers=a).json()[0]
+        assert log["user_id"] == "alice" and log["new_values"]["base_amount"] == 150
+        assert "description" not in log["new_values"]
         assert client.delete("/api/session", headers=a).is_success
         assert client.get("/api/income", headers=a).status_code == 401
     with TestClient(app) as client:

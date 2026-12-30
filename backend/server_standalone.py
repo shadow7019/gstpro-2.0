@@ -23,6 +23,7 @@ import re
 # Import configuration
 from backend.config import BASE_DIR, DB_PATH
 
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from decimal import Decimal, ROUND_HALF_UP
 from backend.access import Accounts, Login
@@ -33,6 +34,15 @@ from backend.estimate import estimate, NEW_BANDS
 from backend.services.filing_scheduler import FilingSchedulerService
 
 ledger = ContextVar("ledger")
+actor = ContextVar("actor", default="system")
+
+
+@asynccontextmanager
+async def connection():
+    username = actor.get()
+    async with aiosqlite.connect(database()) as db:
+        await db.create_function("audit_actor", 0, lambda: username)
+        yield db
 
 
 def utc_now():
@@ -983,7 +993,7 @@ class Transfer(BaseModel):
 # Database setup
 async def init_database():
     """Initialize SQLite database with required tables"""
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         # Create expenses table
         await db.execute('''
             CREATE TABLE IF NOT EXISTS expenses (
@@ -1424,18 +1434,42 @@ async def init_database():
         columns = await db.execute_fetchall("PRAGMA table_info(expenses)")
         if "vendor_gstin" not in {row[1] for row in columns}:
             await db.execute("ALTER TABLE expenses ADD COLUMN vendor_gstin TEXT DEFAULT ''")
-        for table in ("expenses", "income", "business_entities", "gst_returns", "bank_transactions"):
+        await db.execute("CREATE INDEX IF NOT EXISTS audit_time ON audit_logs(entity_id, timestamp)")
+        for operation in ("UPDATE", "DELETE"):
+            await db.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS prevent_audit_{operation} BEFORE {operation} ON audit_logs
+                BEGIN SELECT RAISE(ABORT, 'Audit records are append-only'); END
+            """)
+        audited = ("expenses", "income", "business_entities", "gst_returns", "bank_transactions",
+                   "reconciliation_matches", "bank_accounts", "document_attachments", "itr_filings",
+                   "tds_returns", "refund_applications", "lut_bond_records", "ca_accountant_access",
+                   "invitation_delivery", "itc_reversal_records", "import_export_jobs")
+        allowed = {"id", "access_id", "date", "category", "base_amount", "gst_calculation",
+                   "is_active", "is_default", "status", "state", "period", "return_type",
+                   "financial_year", "debit", "credit", "balance", "account_id", "match_type",
+                   "bank_transaction_id", "gst_transaction_id", "gst_transaction_type", "claim_amount",
+                   "file_size", "records_count", "entity_id", "access_level", "role"}
+        for table in audited:
+            fields = [r[1] for r in await db.execute_fetchall(f"PRAGMA table_info({table})")
+                      if r[1] in allowed]
+            primary = "access_id" if table == "invitation_delivery" else "id"
+
+            def snapshot(prefix):
+                pairs = ", ".join(f"'{field}', {prefix}.{field}" for field in fields)
+                return f"json_object({pairs})"
+
             for event, ref in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
                 resource = {"expenses": "expense", "business_entities": "entity"}.get(table, table)
                 action = {"INSERT": "create", "DELETE": "delete", "UPDATE": "update"}[event]
+                await db.execute(f"DROP TRIGGER IF EXISTS audit_{table}_{action}")
                 await db.execute(f"""
-                    CREATE TRIGGER IF NOT EXISTS audit_{table}_{action} AFTER {event} ON {table}
+                    CREATE TRIGGER audit_{table}_{action} AFTER {event} ON {table}
                     BEGIN
                       INSERT INTO audit_logs (id, entity_id, user_id, action, resource_type, resource_id,
                                               old_values, new_values, timestamp)
-                      VALUES (lower(hex(randomblob(16))), 'local', 'local', '{action}', '{resource}', {ref}.id,
-                              { "json_object('id', OLD.id)" if event != "INSERT" else "NULL" },
-                              { "json_object('id', NEW.id)" if event != "DELETE" else "NULL" },
+                      VALUES (lower(hex(randomblob(16))), 'local', audit_actor(), '{action}', '{resource}', {ref}.{primary},
+                              { snapshot("OLD") if event != "INSERT" else "NULL" },
+                              { snapshot("NEW") if event != "DELETE" else "NULL" },
                               strftime('%Y-%m-%dT%H:%M:%f','now'));
                     END
                 """)
@@ -1532,7 +1566,7 @@ async def create_expense(expense_data: ExpenseCreate):
             gst_calculation=gst_calc
         )
         
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO expenses 
                 (id, date, description, category, base_amount, vendor_name, vendor_state, user_state, 
@@ -1556,7 +1590,7 @@ async def create_expense(expense_data: ExpenseCreate):
 @api_router.get("/expenses", response_model=List[Expense])
 async def get_expenses():
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM expenses ORDER BY date DESC') as cursor:
                 rows = await cursor.fetchall()
         
@@ -1604,7 +1638,7 @@ async def create_income(income_data: IncomeCreate):
             gst_calculation=gst_calc
         )
         
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO income 
                 (id, date, description, base_amount, client_name, client_state, user_state, 
@@ -1628,7 +1662,7 @@ async def create_income(income_data: IncomeCreate):
 @api_router.get("/income", response_model=List[Income])
 async def get_income():
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM income ORDER BY date DESC') as cursor:
                 rows = await cursor.fetchall()
         
@@ -1665,7 +1699,7 @@ async def get_gst_summary():
         summary = GSTSummary()
         
         # Get all income records
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT gst_calculation FROM income') as cursor:
                 income_rows = await cursor.fetchall()
             
@@ -1704,7 +1738,7 @@ async def get_gst_summary():
 
 @api_router.get("/tax-advice/history")
 async def consultation_history():
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         rows = await db.execute_fetchall("""
             SELECT session_id AS id, session_id AS sessionId, query, response,
@@ -1728,7 +1762,7 @@ async def get_tax_advice(request: TaxAdviceRequest):
         advice = generate_tax_advice(request.query, gst_summary)
         
         # Store consultation
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO tax_consultations (session_id, query, response, timestamp, user_context)
                 VALUES (?, ?, ?, ?, ?)
@@ -1892,7 +1926,7 @@ For personalized advice on complex matters, consult a Chartered Accountant famil
 
 @api_router.delete("/expenses/{expense_id}")
 async def delete_expense(expense_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         cursor = await db.execute('DELETE FROM expenses WHERE id = ?', (expense_id,))
         await db.commit()
         
@@ -1903,7 +1937,7 @@ async def delete_expense(expense_id: str):
 
 @api_router.delete("/income/{income_id}")
 async def delete_income(income_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         cursor = await db.execute('DELETE FROM income WHERE id = ?', (income_id,))
         await db.commit()
         
@@ -1933,7 +1967,7 @@ async def calculate_itr(request: ITRFilingRequest):
         fy_start = datetime.strptime(request.financial_year.split('-')[0] + '-04-01', '%Y-%m-%d')
         fy_end = datetime.strptime(str(int(request.financial_year.split('-')[0]) + 1) + '-03-31', '%Y-%m-%d')
         
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             # Get income for the financial year
             async with db.execute('''
                 SELECT * FROM income 
@@ -1994,7 +2028,7 @@ async def calculate_itr(request: ITRFilingRequest):
         
         # Save ITR filing
         filing_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO itr_filings 
                 (id, form_type, financial_year, assessment_year, regime, pan, aadhaar, name, dob, 
@@ -2033,7 +2067,7 @@ async def calculate_itr(request: ITRFilingRequest):
 async def get_itr_filings():
     """Get all ITR filings"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM itr_filings ORDER BY created_at DESC') as cursor:
                 rows = await cursor.fetchall()
         
@@ -2078,7 +2112,7 @@ async def generate_gstr1(request: GSTR1Request):
     """Generate GSTR-1 return data"""
     try:
         # Get B2B and B2C invoices from income data
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('''
                 SELECT * FROM income 
                 WHERE strftime('%m%Y', date) = ?
@@ -2112,7 +2146,7 @@ async def generate_gstr1(request: GSTR1Request):
         
         # Save GSTR-1
         return_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO gst_returns 
                 (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
@@ -2150,7 +2184,7 @@ async def generate_gstr3b(request: GSTR3BRequest):
     """Generate GSTR-3B return data"""
     try:
         # Get summary data from income and expenses
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('''
                 SELECT gst_calculation FROM income 
                 WHERE strftime('%m%Y', date) = ?
@@ -2202,7 +2236,7 @@ async def generate_gstr3b(request: GSTR3BRequest):
         
         # Save GSTR-3B
         return_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO gst_returns 
                 (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
@@ -2237,7 +2271,7 @@ async def generate_gstr9(request: GSTR9Request):
         fy_start = request.financial_year.split('-')[0] + '-04-01'
         fy_end = str(int(request.financial_year.split('-')[0]) + 1) + '-03-31'
         
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('''
                 SELECT gst_calculation FROM income 
                 WHERE date >= ? AND date <= ?
@@ -2263,7 +2297,7 @@ async def generate_gstr9(request: GSTR9Request):
 
         # Save GSTR-9
         return_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO gst_returns 
                 (id, return_type, gstin, fp, financial_year, return_data, status, created_at, updated_at)
@@ -2293,7 +2327,7 @@ async def generate_gstr9(request: GSTR9Request):
 async def get_gst_returns():
     """Get all GST returns"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM gst_returns ORDER BY created_at DESC') as cursor:
                 rows = await cursor.fetchall()
         
@@ -2329,7 +2363,7 @@ async def generate_tds_return(request: TDSReturnRequest):
     try:
         # Save TDS return
         return_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO tds_returns 
                 (id, tan, financial_year, quarter, form_type, return_data, status, created_at, updated_at)
@@ -2367,7 +2401,7 @@ async def generate_tds_return(request: TDSReturnRequest):
 async def get_tds_returns():
     """Get all TDS returns"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM tds_returns ORDER BY created_at DESC') as cursor:
                 rows = await cursor.fetchall()
         
@@ -2538,7 +2572,7 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
                 is_recurring=True, recurrence_pattern="monthly", tan=request.tan
             ))
 
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute("BEGIN IMMEDIATE")
             for event in events:
                 existing = await db.execute_fetchall("""
@@ -2591,7 +2625,7 @@ async def generate_compliance_calendar(request: ComplianceCalendarRequest):
 async def get_compliance_calendar(financial_year: str = None):
     """Get compliance calendar events"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 async with db.execute('''
                     SELECT * FROM compliance_events 
@@ -2644,7 +2678,7 @@ async def get_compliance_calendar(financial_year: str = None):
 async def mark_compliance_complete(event_id: str):
     """Mark a compliance event as completed"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             cursor = await db.execute('''
                 UPDATE compliance_events 
                 SET completed = 1, completed_at = ?
@@ -2694,7 +2728,7 @@ def parse_supplier_invoices(data):
 async def upload_gstr2a(request: GSTR2AUploadRequest):
     invoices = parse_supplier_invoices(request.json_data)
     key = str(uuid.uuid4())
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         await db.execute("""
             INSERT INTO gstr2a_data (id, gstin, fp, financial_year, json_data, uploaded_at)
             VALUES (?,?,?,?,?,?)
@@ -2725,7 +2759,7 @@ async def upload_gstr2b(request: GSTR2AUploadRequest):
     except (AttributeError, TypeError, KeyError, ValueError, OverflowError) as exc:
         raise HTTPException(422, "Invalid eligibility data") from exc
     key = str(uuid.uuid4())
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         await db.execute("""
             INSERT INTO gstr2b_data (id, gstin, fp, financial_year, json_data, summary, uploaded_at)
             VALUES (?,?,?,?,?,?,?)
@@ -2739,7 +2773,7 @@ async def upload_gstr2b(request: GSTR2AUploadRequest):
 async def run_reconciliation(gstin: str, fp: str, financial_year: str):
     """Run GSTR-2A/2B vs Purchase Register reconciliation"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             uploads = await db.execute_fetchall("""
                 SELECT json_data FROM gstr2a_data WHERE gstin=? AND fp=? AND financial_year=?
                 ORDER BY rowid DESC LIMIT 1
@@ -2825,7 +2859,7 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
             unmatched_purchase_invoices=unmatched_purchase
         )
         
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO reconciliation_results (id, gstin, fp, financial_year, result_data, created_at)
                 VALUES (?, ?, ?, ?, ?, ?)
@@ -2847,7 +2881,7 @@ async def run_reconciliation(gstin: str, fp: str, financial_year: str):
 async def get_reconciliation_history(gstin: str, financial_year: str = None):
     """Get reconciliation history"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 async with db.execute('''
                     SELECT * FROM reconciliation_results 
@@ -2895,7 +2929,7 @@ async def generate_irn(request: IRNGenerationRequest):
 async def get_irn_records(gstin: str, financial_year: str = None):
     """Get IRN records"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 fy_start = financial_year.split('-')[0] + '-04-01'
                 fy_end = str(int(financial_year.split('-')[0]) + 1) + '-03-31'
@@ -2939,7 +2973,7 @@ async def generate_ewaybill(request: EWayBillRequest):
 async def get_ewaybill_records(gstin: str, financial_year: str = None):
     """Get E-Way Bill records"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 fy_start = financial_year.split('-')[0] + '-04-01'
                 fy_end = str(int(financial_year.split('-')[0]) + 1) + '-03-31'
@@ -2993,7 +3027,7 @@ async def upload_attachment(payload: AttachmentUpload):
     attachment = DocumentAttachment(**payload.model_dump(exclude={"file_data"}),
                                     file_size=size, file_data=encoded)
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO document_attachments (id, transaction_type, transaction_id,
                     file_name, file_type, file_size, file_data, description, uploaded_at, uploaded_by)
@@ -3016,7 +3050,7 @@ async def upload_attachment(payload: AttachmentUpload):
 
 @api_router.get("/compliance/attachments/list")
 async def list_documents(user_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         rows = await db.execute_fetchall("""
             SELECT id, transaction_type, transaction_id, file_name, file_type, file_size,
@@ -3029,7 +3063,7 @@ async def list_documents(user_id: str):
 @api_router.get("/compliance/attachments/{attachment_id}")
 async def read_document(attachment_id: str, user_id: str):
     from fastapi import Response
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         rows = await db.execute_fetchall(
             "SELECT file_data, file_type FROM document_attachments WHERE id=? AND uploaded_by=?",
             (attachment_id, user_id))
@@ -3042,7 +3076,7 @@ async def read_document(attachment_id: str, user_id: str):
 
 @api_router.delete("/compliance/attachments/{attachment_id}")
 async def delete_document(attachment_id: str, user_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         cursor = await db.execute("DELETE FROM document_attachments WHERE id=? AND uploaded_by=?",
                                   (attachment_id, user_id))
         if not cursor.rowcount:
@@ -3055,7 +3089,7 @@ async def delete_document(attachment_id: str, user_id: str):
 async def get_attachments(transaction_type: str, transaction_id: str):
     """Get attachments for a transaction"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('''
                 SELECT * FROM document_attachments 
                 WHERE transaction_type = ? AND transaction_id = ?
@@ -3087,7 +3121,7 @@ async def create_entity(entity: BusinessEntity):
     """Create business entity"""
     try:
         # Check if default entity exists, if not make this default
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT COUNT(*) FROM business_entities WHERE is_default = 1') as cursor:
                 count = (await cursor.fetchone())[0]
             
@@ -3122,7 +3156,7 @@ async def create_entity(entity: BusinessEntity):
 async def get_entities():
     """Get all business entities"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('SELECT * FROM business_entities WHERE is_active = 1 ORDER BY is_default DESC, created_at') as cursor:
                 rows = await cursor.fetchall()
         
@@ -3145,7 +3179,7 @@ async def get_entities():
 
 @api_router.delete("/compliance/entities/{entity_id}")
 async def deactivate_entity(entity_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         result = await db.execute("""
             UPDATE business_entities SET is_active=0, is_default=0, updated_at=CURRENT_TIMESTAMP
             WHERE id=? AND is_active=1
@@ -3163,7 +3197,7 @@ async def deactivate_entity(entity_id: str):
 
 @api_router.patch("/compliance/ca/access/{access_id}/revoke")
 async def revoke_access(access_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         result = await db.execute("""
             UPDATE ca_accountant_access SET status='revoked', revoked_at=CURRENT_TIMESTAMP
             WHERE id=? AND status!='revoked'
@@ -3178,7 +3212,7 @@ async def revoke_access(access_id: str):
 async def set_default_entity(entity_id: str):
     """Set entity as default"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('UPDATE business_entities SET is_default = 0 WHERE is_default = 1')
             cursor = await db.execute('UPDATE business_entities SET is_default = 1, updated_at = ? WHERE id = ? AND is_active = 1',
                            (utc_now().isoformat(), entity_id))
@@ -3201,7 +3235,7 @@ async def set_default_entity(entity_id: str):
 async def create_bank_account(account: BankAccount):
     """Create bank account"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO bank_accounts (id, entity_id, bank_name, account_name,
                     account_number, ifsc, account_type, opening_balance, current_balance, is_active)
@@ -3224,7 +3258,7 @@ async def create_bank_account(account: BankAccount):
 async def get_bank_accounts(entity_id: str = None):
     """Get bank accounts"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if entity_id:
                 async with db.execute('SELECT * FROM bank_accounts WHERE entity_id = ? AND is_active = 1', (entity_id,)) as cursor:
                     rows = await cursor.fetchall()
@@ -3269,7 +3303,7 @@ class ManualMatch(BankScope):
 @api_router.post("/compliance/bank/import-statement")
 async def import_bank_statement(statement: Statement):
     reader = csv.DictReader(io.StringIO(statement.csv_text.lstrip("\ufeff")), strict=True)
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         if not await db.execute_fetchall(
             "SELECT 1 FROM bank_accounts WHERE id=? AND entity_id=? AND is_active=1",
             (statement.account_id, statement.entity_id)
@@ -3307,7 +3341,7 @@ async def import_bank_statement(statement: Statement):
 
 @api_router.get("/compliance/bank/transactions")
 async def bank_transactions(account_id: str):
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         rows = await db.execute_fetchall("""
             SELECT id, entity_id, account_id, date, description, debit, credit, balance, reference,
@@ -3329,7 +3363,7 @@ async def manual_match(options: ManualMatch):
 async def match_transactions(options: MatchOptions | ManualMatch):
     manual = isinstance(options, ManualMatch)
     matches = []
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         await db.execute("BEGIN IMMEDIATE")
         bank = await db.execute_fetchall("""
             SELECT id, date, debit, credit FROM bank_transactions
@@ -3382,7 +3416,7 @@ async def match_transactions(options: MatchOptions | ManualMatch):
 async def get_reconciliation_matches(entity_id: str):
     """Get reconciliation matches"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             async with db.execute('''
                 SELECT rm.*, bt.date as bank_date, bt.description as bank_desc, bt.debit, bt.credit
                 FROM reconciliation_matches rm
@@ -3431,7 +3465,7 @@ async def get_audit_logs(entity_id: str, resource_type: str = None, action: str 
         filters.append("instr(lower(resource_id || ' ' || resource_type || ' ' || action), lower(?))>0")
         values.append(search)
     where = " AND ".join(filters)
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         total = (await db.execute_fetchall("SELECT COUNT(*) FROM audit_logs WHERE " + where, values))[0][0]
         rows = await db.execute_fetchall("SELECT * FROM audit_logs WHERE " + where +
@@ -3473,7 +3507,7 @@ async def calculate_itc_reversal(record: ITCReversalRecord):
 
         # Save record
         record_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO itc_reversal_records (id, entity_id, rule, financial_year, period,
                     supplier_gstin, invoice_number, invoice_date, days_overdue,
@@ -3505,7 +3539,7 @@ async def calculate_itc_reversal(record: ITCReversalRecord):
 async def get_itc_reversal_records(entity_id: str, financial_year: str = None):
     """Get ITC reversal records"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 async with db.execute('''
                     SELECT * FROM itc_reversal_records 
@@ -3549,7 +3583,7 @@ async def apply_refund(refund: RefundApplication):
     """Apply for GST refund (RFD-01)"""
     try:
         refund_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO refund_applications (id, entity_id, gstin, refund_type, financial_year,
                     period, claim_amount, refund_reason, bank_account, status, created_at, updated_at)
@@ -3573,7 +3607,7 @@ async def apply_refund(refund: RefundApplication):
 async def get_refund_applications(entity_id: str, financial_year: str = None):
     """Get refund applications"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 async with db.execute('''
                     SELECT * FROM refund_applications 
@@ -3616,7 +3650,7 @@ async def create_lut_bond(record: LUTBondRecord):
     """Create LUT/Bond for exporters"""
     try:
         record_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO lut_bond_records (id, entity_id, gstin, type, financial_year,
                     bond_number, bond_amount, bank_guarantee, status, arn, arn_date,
@@ -3642,7 +3676,7 @@ async def create_lut_bond(record: LUTBondRecord):
 async def get_lut_bond_records(entity_id: str, financial_year: str = None):
     """Get LUT/Bond records"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if financial_year:
                 async with db.execute('''
                     SELECT * FROM lut_bond_records 
@@ -3682,7 +3716,7 @@ async def invite_ca(access: CAAccountantAccess):
     """Invite CA/Accountant to access entity"""
     try:
         access_id = str(uuid.uuid4())
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             await db.execute('''
                 INSERT INTO ca_accountant_access (id, ca_user_id, ca_name, ca_email, ca_firm,
                     ca_membership_no, entity_id, permissions, status, invited_at)
@@ -3706,7 +3740,7 @@ async def invite_ca(access: CAAccountantAccess):
 async def notify_reviewer(access_id: str):
     if not app.state.accounts.enabled:
         raise HTTPException(403, "Enable protected mode to send notices")
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         rows = await db.execute_fetchall(
             "SELECT ca_email FROM ca_accountant_access WHERE id=? AND status='pending'", (access_id,))
         if not rows:
@@ -3735,7 +3769,7 @@ async def notify_reviewer(access_id: str):
 async def get_ca_access(entity_id: str = None):
     """Get CA access records"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if entity_id:
                 async with db.execute('SELECT * FROM ca_accountant_access WHERE entity_id = ?', (entity_id,)) as cursor:
                     rows = await cursor.fetchall()
@@ -3765,7 +3799,7 @@ async def get_ca_access(entity_id: str = None):
 async def accept_ca_access(access_id: str):
     """CA accepts invitation"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             cursor = await db.execute('''
                 UPDATE ca_accountant_access SET status = 'active', accepted_at = ? WHERE id = ? AND status = 'pending'
             ''', (utc_now().isoformat(), access_id))
@@ -3789,7 +3823,7 @@ async def start_import_export(job: Transfer):
     exporting = job.job_type == "export"
     now = utc_now().isoformat()
     key = str(uuid.uuid4())
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         await db.execute("BEGIN IMMEDIATE")
         if exporting:
@@ -3830,7 +3864,7 @@ async def start_import_export(job: Transfer):
 async def get_import_export_jobs(entity_id: str = None):
     """Get import/export jobs"""
     try:
-        async with aiosqlite.connect(database()) as db:
+        async with connection() as db:
             if entity_id:
                 async with db.execute('SELECT * FROM import_export_jobs WHERE entity_id = ? ORDER BY created_at DESC', (entity_id,)) as cursor:
                     rows = await cursor.fetchall()
@@ -3882,7 +3916,7 @@ async def schedule_review(request: ReviewSchedule):
 
 @api_router.get("/reviews")
 async def reviews():
-    async with aiosqlite.connect(database()) as db:
+    async with connection() as db:
         db.row_factory = aiosqlite.Row
         schedules = await db.execute_fetchall("SELECT * FROM filing_schedules ORDER BY rowid DESC")
         jobs = await db.execute_fetchall("SELECT * FROM filing_jobs ORDER BY rowid DESC LIMIT 100")
@@ -3951,11 +3985,13 @@ async def local_requests(request: Request, call_next):
         if user["role"] == "viewer" and request.method not in ("GET", "HEAD", "OPTIONS"):
             return JSONResponse({"detail": "Read-only account"}, 403)
     if user:
+        identity_binding = actor.set(user["username"])
         binding = ledger.set(app.state.accounts.databases[user["workspace"]])
     try:
         response = await call_next(request)
     finally:
         if user:
+            actor.reset(identity_binding)
             ledger.reset(binding)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
