@@ -41,6 +41,7 @@ interface EntityUserAccess {
   ca_firm?: string
   invited_at: string
   status: string
+  delivery?: string
   entity_id: string
   role?: string
   permissions: string[]
@@ -199,6 +200,20 @@ export default function EntityManagement() {
       toast.error(error.message)
     } finally {
       setLoading(false)
+    }
+  }
+
+  const notifyReviewer = async (access: EntityUserAccess) => {
+    if (!window.confirm('Send an email invitation to ' + access.ca_email + '?')) return
+    try {
+      const response = await fetch('/api/compliance/ca/access/' + access.id + '/notify', { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.detail)
+      toast.success(data.message)
+    } catch (error) {
+      toast.error(String(error))
+    } finally {
+      fetchAccess()
     }
   }
 
@@ -688,14 +703,15 @@ export default function EntityManagement() {
                         </TableCell>
                         <TableCell>{formatDate(access.invited_at.split('T')[0])}</TableCell>
                         <TableCell>
-                          {access.status === 'active' && (
+                          {access.status !== 'revoked' && (
                             <Button variant="ghost" size="sm" onClick={() => handleRevokeAccess(access.id)}>
                               <XCircle className="h-4 w-4 text-red-600" />
                               Revoke
                             </Button>
                           )}
                           {access.status === 'pending' && (
-                            <Badge variant="secondary">Pending Acceptance</Badge>
+                            access.delivery ? <Badge variant="secondary">Email {access.delivery}</Badge> :
+                            <Button variant="outline" size="sm" onClick={() => notifyReviewer(access)}>Send email</Button>
                           )}
                         </TableCell>
                       </TableRow>

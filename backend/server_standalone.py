@@ -25,6 +25,9 @@ from backend.config import BASE_DIR, DB_PATH
 
 from contextvars import ContextVar
 from backend.access import Accounts, Login
+from backend.mail import send_notice
+import asyncio
+import smtplib
 from backend.estimate import estimate, NEW_BANDS
 from backend.services.filing_scheduler import FilingSchedulerService
 
@@ -945,7 +948,7 @@ class CAAccountantAccess(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     ca_user_id: str
     ca_name: str
-    ca_email: str
+    ca_email: str = Field(max_length=254, pattern=r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+[.][A-Za-z]{2,}$")
     ca_firm: Optional[str] = None
     ca_membership_no: Optional[str] = None
     entity_id: str
@@ -1412,6 +1415,11 @@ async def init_database():
             )
         ''')
 
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS invitation_delivery (
+                access_id TEXT PRIMARY KEY, state TEXT NOT NULL, attempted_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
         columns = await db.execute_fetchall("PRAGMA table_info(expenses)")
         if "vendor_gstin" not in {row[1] for row in columns}:
             await db.execute("ALTER TABLE expenses ADD COLUMN vendor_gstin TEXT DEFAULT ''")
@@ -3683,6 +3691,35 @@ async def invite_ca(access: CAAccountantAccess):
         raise HTTPException(500, "Unable to process request") from exc
 
 
+@api_router.post("/compliance/ca/access/{access_id}/notify")
+async def notify_reviewer(access_id: str):
+    if not app.state.accounts.enabled:
+        raise HTTPException(403, "Enable protected mode to send notices")
+    async with aiosqlite.connect(database()) as db:
+        rows = await db.execute_fetchall(
+            "SELECT ca_email FROM ca_accountant_access WHERE id=? AND status='pending'", (access_id,))
+        if not rows:
+            raise HTTPException(409, "No pending invitation")
+        try:
+            await db.execute("INSERT INTO invitation_delivery (access_id, state) VALUES (?, 'sending')", (access_id,))
+            await db.commit()
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(409, "Already attempted. Check delivery before inviting again") from exc
+        try:
+            await asyncio.to_thread(send_notice, rows[0][0])
+        except (ValueError, smtplib.SMTPAuthenticationError, ConnectionRefusedError, OverflowError) as exc:
+            await db.execute("DELETE FROM invitation_delivery WHERE access_id=?", (access_id,))
+            await db.commit()
+            raise HTTPException(503, "Check mail settings, credentials and recipient") from exc
+        except OSError as exc:
+            await db.execute("UPDATE invitation_delivery SET state='unknown' WHERE access_id=?", (access_id,))
+            await db.commit()
+            raise HTTPException(502, "Delivery uncertain. Check the relay before retrying") from exc
+        await db.execute("UPDATE invitation_delivery SET state='accepted' WHERE access_id=?", (access_id,))
+        await db.commit()
+    return {"message": "Mail relay accepted the invitation"}
+
+
 @api_router.get("/compliance/ca/access")
 async def get_ca_access(entity_id: str = None):
     """Get CA access records"""
@@ -3695,9 +3732,11 @@ async def get_ca_access(entity_id: str = None):
                 async with db.execute('SELECT * FROM ca_accountant_access') as cursor:
                     rows = await cursor.fetchall()
         
+            deliveries = dict(await db.execute_fetchall("SELECT access_id, state FROM invitation_delivery"))
         records = []
         for row in rows:
             records.append({
+                "delivery": deliveries.get(row[0]),
                 'id': row[0], 'ca_user_id': row[1], 'ca_name': row[2], 'ca_email': row[3],
                 'ca_firm': row[4], 'ca_membership_no': row[5], 'entity_id': row[6],
                 'permissions': json.loads(row[7]) if row[7] else [], 'status': row[8],
