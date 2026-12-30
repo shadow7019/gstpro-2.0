@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { FileText, Download, RefreshCw, CheckCircle, Clock, AlertTriangle, TrendingUp } from 'lucide-react'
+import { FileText, Download, AlertTriangle, TrendingUp } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -59,12 +59,6 @@ interface GSTR1Response {
   status: string
 }
 
-const gstReturnTypes = [
-  { value: 'GSTR-1', label: 'GSTR-1', description: 'Outward supplies return (Monthly/Quarterly)' },
-  { value: 'GSTR-3B', label: 'GSTR-3B', description: 'Monthly summary return with tax payment' },
-  { value: 'GSTR-9', label: 'GSTR-9', description: 'Annual return' },
-  { value: 'GSTR-9C', label: 'GSTR-9C', description: 'GST Audit report (Turnover over 2Cr)' },
-]
 
 const months = [
   { value: '01', label: 'January' }, { value: '02', label: 'February' },
@@ -93,13 +87,12 @@ const getCurrentFY = () => {
 }
 
 export default function GSTReturns() {
-  const [activeTab, setActiveTab] = useState<'gstr1' | 'gstr3b' | 'gstr9' | 'history'>('gstr1')
+  const [activeTab, setActiveTab] = useState('gstr1')
   const [loading, setLoading] = useState(false)
   const [gstr1Data, setGstr1Data] = useState<GSTR1Response | null>(null)
   const [gstr3bData, setGstr3bData] = useState<any>(null)
   const [gstr9Data, setGstr9Data] = useState<any>(null)
   const [returns, setReturns] = useState<GSTReturn[]>([])
-  const [user, setUser] = useState<any>(null)
   
   const [gstr1Form, setGstr1Form] = useState({
     gstin: '',
@@ -120,7 +113,6 @@ export default function GSTReturns() {
 
   useEffect(() => {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
       if (state.user) {
         fetchReturns()
         setGstr1Form(prev => ({ ...prev, gstin: state.user.gstin || '' }))
@@ -248,7 +240,7 @@ export default function GSTReturns() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="gstr1" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="grid w-full grid-cols-4">
           <TabsTrigger value="gstr1">GSTR-1</TabsTrigger>
           <TabsTrigger value="gstr3b">GSTR-3B</TabsTrigger>

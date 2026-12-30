@@ -71,9 +71,9 @@ const getCurrentFY = () => {
 }
 
 export default function ComplianceCalendar() {
-  const [activeTab, setActiveTab] = useState<'calendar' | 'list' | 'upcoming'>('calendar')
+  const [activeTab, setActiveTab] = useState('calendar')
 
-  const handleTabChange = (value: 'calendar' | 'list' | 'upcoming') => {
+  const handleTabChange = (value: string) => {
     setActiveTab(value)
   }
   const [events, setEvents] = useState<ComplianceEvent[]>([])
@@ -211,8 +211,8 @@ export default function ComplianceCalendar() {
           <p className="text-gray-600">Track all your GST, TDS, and Income Tax deadlines</p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <Select value={selectedFY} onValueChange={setSelectedFY} className="w-[180px]">
-            <SelectTrigger><SelectValue /></SelectTrigger>
+          <Select value={selectedFY} onValueChange={setSelectedFY}>
+            <SelectTrigger className="w-[180px]"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="2022-23">2022-23</SelectItem>
               <SelectItem value="2023-24">2023-24</SelectItem>
@@ -303,7 +303,7 @@ export default function ComplianceCalendar() {
         </Card>
       </div>
 
-      <Tabs defaultValue="calendar" onValueChange={handleTabChange} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-4">
         <TabsList className="grid w-full grid-cols-3">
           <TabsTrigger value="calendar">
             <Calendar className="h-4 w-4 mr-2" />
@@ -572,8 +572,8 @@ export default function ComplianceCalendar() {
         {/* All Events List */}
         <TabsContent value="list" className="space-y-4">
           <div className="flex flex-wrap gap-4 mb-4">
-            <Select value={filterType} onValueChange={setFilterType} className="w-[200px]">
-              <SelectTrigger><SelectValue placeholder="Filter by type" /></SelectTrigger>
+            <Select value={filterType} onValueChange={setFilterType}>
+              <SelectTrigger className="w-[200px]"><SelectValue placeholder="Filter by type" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All Types</SelectItem>
                 {eventTypes.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}

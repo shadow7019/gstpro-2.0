@@ -1,10 +1,8 @@
 import { FileText, Save } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
-  Calculator, RefreshCw, Download, AlertTriangle, 
-  CheckCircle, XCircle, Shield, Settings, 
-  TrendingDown, TrendingUp, DollarSign
-} from 'lucide-react'
+  Calculator, Download, AlertTriangle, 
+  CheckCircle, Settings} from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,38 +11,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
 import { formatCurrency, formatDate } from '@/utils/gstCalculation'
 
-interface ITCReversalRecord {
-  id: string
-  entity_id: string
-  rule: string
-  financial_year: string
-  period: string
-  supplier_gstin: string | null
-  invoice_number: string | null
-  invoice_date: string | null
-  days_overdue: number | null
-  asset_type: string | null
-  asset_value: number | null
-  gst_paid: number | null
-  useful_life_months: number | null
-  months_used: number | null
-  itc_reversed_cgst: number
-  itc_reversed_sgst: number
-  itc_reversed_igst: number
-  itc_reversed_cess: number
-  total_itc_reversed: number
-  reversal_date: string
-  reason: string
-  calculated_at: string
-  reviewed: boolean
-  reviewed_by: string | null
-  reviewed_at: string | null
-}
 
 const rules = [
   { value: 'rule_37', label: 'Rule 37 - Non-payment to supplier (>180 days)', description: 'ITC reversal for invoices unpaid to supplier beyond 180 days' },
@@ -73,7 +43,7 @@ const getCurrentFY = () => {
 }
 
 export default function ITCReversal() {
-  const [activeTab, setActiveTab] = useState<'calculate' | 'records'>('calculate')
+  const [activeTab, setActiveTab] = useState('calculate')
   const [loading, setLoading] = useState(false)
   const [records, setRecords] = useState<any[]>([])
   const [user, setUser] = useState<any>(null)
@@ -188,7 +158,7 @@ export default function ITCReversal() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="calculate" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="calculate">
             <Calculator className="h-4 w-4 mr-2" />

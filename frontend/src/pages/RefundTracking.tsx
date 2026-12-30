@@ -2,10 +2,9 @@ import { downloadJSON } from '@/utils/files'
 import { Building2 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
-  FileText, Download, Upload, Plus, Trash2, Eye, 
-  RefreshCw, CheckCircle, XCircle, AlertTriangle, 
-  Clock, DollarSign, Search, Filter
-} from 'lucide-react'
+  FileText, Download, Plus, 
+  RefreshCw
+  } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -60,7 +59,7 @@ const getCurrentFY = () => {
 }
 
 export default function RefundTracking() {
-  const [activeTab, setActiveTab] = useState<'apply' | 'track'>('apply')
+  const [activeTab, setActiveTab] = useState('apply')
   const [loading, setLoading] = useState(false)
   const [applications, setApplications] = useState<RefundApplication[]>([])
   const [user, setUser] = useState<any>(null)
@@ -127,7 +126,6 @@ export default function RefundTracking() {
       
       if (!response.ok) throw new Error('Application failed')
       
-      const data = await response.json()
       toast.success('Refund draft saved locally. No application was submitted.')
       fetchApplications()
       setFormData({
@@ -182,7 +180,7 @@ export default function RefundTracking() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="apply" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="apply">
             <Plus className="h-4 w-4 mr-2" />

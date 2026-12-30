@@ -919,23 +919,21 @@ class CAAccountantAccess(BaseModel):
 # OFFLINE IMPORT/EXPORT MODELS
 # ==========================================
 
-class ImportExportJob(BaseModel):
-    """Track import/export jobs for government portal formats"""
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    entity_id: str
-    job_type: str  # import, export
-    format_type: str  # gstr1_json, gstr3b_json, gstr9_json, gstr1_excel, itr_xml, etc.
-    direction: str  # in, out
-    file_name: Optional[str] = None
-    file_size: Optional[int] = None
-    records_count: int = 0
-    success_count: int = 0
-    error_count: int = 0
-    errors: List[str] = []
-    status: str = "pending"  # pending, processing, completed, failed
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+class DraftRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: uuid.UUID
+    gstin: str = Field(min_length=1, max_length=32)
+    fp: str = Field(min_length=1, max_length=16)
+    financial_year: str = Field(min_length=1, max_length=16)
+    return_type: str = Field(pattern="^GSTR-(1|3B|9)$")
+    return_data: dict | list
+
+
+class Transfer(BaseModel):
+    entity_id: str = Field(min_length=1)
+    job_type: str = Field(pattern="^(import|export)$")
+    records: List[DraftRecord] = Field(default_factory=list, max_length=10000)
+
 
 # Database setup
 async def init_database():
@@ -3929,32 +3927,45 @@ async def accept_ca_access(access_id: str):
 # ==========================================
 
 @api_router.post("/compliance/import-export/start")
-async def start_import_export(job: ImportExportJob):
-    """Start import/export job for government portal formats"""
-    try:
-        job_id = str(uuid.uuid4())
-        async with aiosqlite.connect(str(DB_PATH)) as db:
-            await db.execute('''
-                INSERT INTO import_export_jobs (id, entity_id, job_type, format_type, direction,
-                    file_name, file_size, records_count, success_count, error_count,
-                    errors, status, started_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ''', (
-                job_id, job.entity_id, job.job_type, job.format_type, job.direction,
-                job.file_name, job.file_size, job.records_count, job.success_count,
-                job.error_count, json.dumps(job.errors), job.status,
-                datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
-            ))
-            await db.commit()
-        
-        # Process in background (simplified)
-        # In production, use background task queue
-        return {"message": "Job started", "id": job_id}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("Request failed")
-        raise HTTPException(500, "Unable to process request") from exc
+async def start_import_export(job: Transfer):
+    exporting = job.job_type == "export"
+    now = datetime.utcnow().isoformat()
+    key = str(uuid.uuid4())
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
+        if exporting:
+            rows = await db.execute_fetchall("""
+                SELECT id, gstin, fp, financial_year, return_type, return_data
+                FROM gst_returns WHERE status='draft' ORDER BY rowid
+            """)
+            records = [dict(row, return_data=json.loads(row["return_data"])) for row in rows]
+        else:
+            if not job.records:
+                raise HTTPException(422, "No drafts to restore")
+            records = [r.model_dump(mode="json") for r in job.records]
+            for record in records:
+                data = json.dumps(record["return_data"], allow_nan=False)
+                cur = await db.execute("""
+                    INSERT INTO gst_returns (id, gstin, fp, financial_year, return_type,
+                        return_data, status, created_at, updated_at)
+                    VALUES (?,?,?,?,?,?,'draft',?,?) ON CONFLICT(id) DO NOTHING
+                """, (record["id"], record["gstin"], record["fp"], record["financial_year"],
+                      record["return_type"], data, now, now))
+                if not cur.rowcount:
+                    old = (await db.execute_fetchall("SELECT * FROM gst_returns WHERE id=?", (record["id"],)))[0]
+                    if old["status"] != "draft" or json.loads(old["return_data"]) != record["return_data"] or any(
+                        old[k] != record[k] for k in ("gstin", "fp", "financial_year", "return_type")
+                    ):
+                        raise HTTPException(409, "Draft conflict. Nothing was imported")
+        await db.execute("""
+            INSERT INTO import_export_jobs (id, entity_id, job_type, format_type, direction, file_name,
+                records_count, success_count, status, started_at, completed_at, created_at)
+            VALUES (?,?,?, 'gst_drafts',?, 'gst-drafts.json',?,?,'completed',?,?,?)
+        """, (key, job.entity_id, job.job_type, "out" if exporting else "in",
+              len(records), len(records), now, now, now))
+        await db.commit()
+    return {"count": len(records), "records": records if exporting else []}
 
 
 @api_router.get("/compliance/import-export/jobs")

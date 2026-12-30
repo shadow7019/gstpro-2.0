@@ -1,7 +1,7 @@
 import { Plus, ShoppingCart, Trash2, User } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { FileText, Download, RefreshCw, CheckCircle, CreditCard, Barcode, Copy, AlertTriangle, Shield } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { FileText, Download, CheckCircle, CreditCard, Barcode, Copy } from 'lucide-react'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -100,10 +100,9 @@ const getCurrentFY = () => {
   }
   return `${year - 1}-${String(year).slice(-2)}`
 }
-const currentAY = '2025-26'
 
 export default function EInvoicing() {
-  const [activeTab, setActiveTab] = useState<'generate' | 'history'>('generate')
+  const [activeTab, setActiveTab] = useState('generate')
   const [loading, setLoading] = useState(false)
   const [irnRecords, setIrnRecords] = useState<IRNRecord[]>([])
   const [user, setUser] = useState<any>(null)
@@ -362,7 +361,7 @@ export default function EInvoicing() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="generate" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="generate">
             <CreditCard className="h-4 w-4 mr-2" />

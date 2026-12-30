@@ -1,11 +1,10 @@
 import { useState, useEffect } from 'react'
-import { FileText, Calculator, Download, Save, AlertTriangle, CheckCircle, Info } from 'lucide-react'
+import { FileText, Calculator, Download, Save } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
 import { Separator } from '@/components/ui/separator'
@@ -106,11 +105,9 @@ const currentFY = '2024-25'
 const currentAY = '2025-26'
 
 export default function ITRFiling() {
-  const [activeTab, setActiveTab] = useState<'calculate' | 'filings'>('calculate')
   const [loading, setLoading] = useState(false)
   const [calculation, setCalculation] = useState<ITRCalculationResponse | null>(null)
   const [filings, setFilings] = useState<ITRFiling[]>([])
-  const [user, setUser] = useState<any>(null)
   
   const [formData, setFormData] = useState({
     form_type: 'ITR-4',
@@ -131,7 +128,6 @@ export default function ITRFiling() {
 
   useEffect(() => {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
       if (state.user) {
         fetchFilings()
         // Pre-fill user data
@@ -149,7 +145,9 @@ export default function ITRFiling() {
 
   const fetchFilings = async () => {
     try {
-      const data = await blink.db.itrFilings?.list?.({ orderBy: { createdAt: 'desc' } }) || []
+      const response = await fetch('/api/compliance/itr/filings')
+      if (!response.ok) throw new Error('Cannot load filings')
+      const data = await response.json()
       setFilings(data as ITRFiling[])
     } catch (error) {
       console.error('Error fetching filings:', error)
@@ -205,13 +203,6 @@ export default function ITRFiling() {
     }
   }
 
-  const renderDeductionRow = (label: string, key: keyof ITROldRegimeCalculation, value: number, max?: number) => (
-    <tr>
-      <td className="py-2">{label}</td>
-      <td className="py-2 text-right font-medium">{formatCurrency(value)}</td>
-      {max && <td className="py-2 text-sm text-muted-foreground">Max: {formatCurrency(max)}</td>}
-    </tr>
-  )
 
   return (
     <div className="space-y-6">

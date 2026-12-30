@@ -1,19 +1,16 @@
 import { ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
-  FileText, Download, Search, Filter, Shield, 
-  Eye, AlertTriangle, CheckCircle, Clock, 
-  User, Database, Edit, Trash2, Plus
-} from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+  Download, Search, Filter, Shield, 
+  Eye, AlertTriangle, 
+  Database, Edit, Trash2} from 'lucide-react'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
 import { formatDate } from '@/utils/gstCalculation'
@@ -349,7 +346,7 @@ export default function AuditTrail() {
             Audit Logs
           </CardTitle>
           <div className="flex items-center gap-2">
-            <Select value={pageSize} onValueChange={(v) => { setPageSize(parseInt(v)); setPage(1); fetchLogs(); }}>
+            <Select value={String(pageSize)} onValueChange={(v) => { setPageSize(parseInt(v)); setPage(1); fetchLogs(); }}>
               <SelectTrigger className="w-[120px]"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="25">25 per page</SelectItem>

@@ -1,10 +1,9 @@
 import { Star, UserPlus } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
-  Building2, Plus, Edit, Trash2, CheckCircle, XCircle, 
-  Download, Upload, Shield, CreditCard, Users, 
-  Settings, Copy, AlertTriangle
-} from 'lucide-react'
+  Building2, Plus, Trash2, CheckCircle, XCircle, 
+  Shield, Users, 
+  Copy} from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,7 +12,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
 import { formatDate } from '@/utils/gstCalculation'
@@ -38,19 +36,22 @@ interface BusinessEntity {
 
 interface EntityUserAccess {
   id: string
-  user_id: string
+  ca_name: string
+  ca_email: string
+  ca_firm?: string
+  invited_at: string
+  status: string
   entity_id: string
-  role: string
+  role?: string
   permissions: string[]
   created_at: string
 }
 
 export default function EntityManagement() {
-  const [activeTab, setActiveTab] = useState<'list' | 'create' | 'access'>('list')
+  const [activeTab, setActiveTab] = useState('list')
   const [loading, setLoading] = useState(false)
   const [entities, setEntities] = useState<BusinessEntity[]>([])
   const [accessRecords, setAccessRecords] = useState<EntityUserAccess[]>([])
-  const [user, setUser] = useState<any>(null)
   
   const [formData, setFormData] = useState({
     name: '',
@@ -78,7 +79,6 @@ export default function EntityManagement() {
 
   useEffect(() => {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
       if (state.user) {
         fetchEntities()
         fetchAccess()
@@ -127,7 +127,6 @@ export default function EntityManagement() {
       
       if (!response.ok) throw new Error('Failed to create entity')
       
-      const data = await response.json()
       toast.success('Entity created successfully!')
       fetchEntities()
       setFormData({
@@ -184,7 +183,6 @@ export default function EntityManagement() {
       
       if (!response.ok) throw new Error('Failed to invite CA')
       
-      const data = await response.json()
       toast.success('Invitation saved locally. No email was sent.')
       fetchAccess()
       setAccessForm({
@@ -241,7 +239,7 @@ export default function EntityManagement() {
         </div>
       </div>
 
-      <Tabs defaultValue="list" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="list">
             <Building2 className="h-4 w-4 mr-2" />
@@ -673,7 +671,7 @@ export default function EntityManagement() {
                         </TableCell>
                         <TableCell>
                           <Badge variant={access.role === 'admin' ? 'default' : access.role === 'accountant' ? 'secondary' : 'outline'}>
-                            {access.role}
+                            {access.role || 'Accountant'}
                           </Badge>
                         </TableCell>
                         <TableCell>

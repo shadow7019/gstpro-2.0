@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { FileText, Download, PlusCircle, Trash2, Calculator, DollarSign, Percent, Calendar } from 'lucide-react'
+import { FileText, Download, PlusCircle, Trash2, Calculator, DollarSign, Percent } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -99,10 +99,9 @@ const getCurrentQuarter = () => {
 }
 
 export default function TDSReturns() {
-  const [activeTab, setActiveTab] = useState<'create' | 'history'>('create')
+  const [activeTab, setActiveTab] = useState('create')
   const [loading, setLoading] = useState(false)
   const [returns, setReturns] = useState<TDSReturn[]>([])
-  const [user, setUser] = useState<any>(null)
   
   const [formData, setFormData] = useState({
     tan: '',
@@ -115,11 +114,9 @@ export default function TDSReturns() {
     { section: '194J', deductee_pan: '', deductee_name: '', amount_paid: 0, tax_deducted: 0, date_of_payment: '', date_of_deduction: '' }
   ])
   
-  const [editingPayment, setEditingPayment] = useState<TDSPayment | null>(null)
 
   useEffect(() => {
     const unsubscribe = blink.auth.onAuthStateChanged((state: { user: any }) => {
-      setUser(state.user)
       if (state.user) {
         fetchReturns()
         setFormData(prev => ({ ...prev, tan: state.user.tan || '' }))
@@ -219,7 +216,6 @@ export default function TDSReturns() {
       
       if (!response.ok) throw new Error('Failed to generate TDS return')
       
-      const data = await response.json()
       toast.success('TDS return generated successfully!')
       fetchReturns()
       setPayments([{ section: '194J', deductee_pan: '', deductee_name: '', amount_paid: 0, tax_deducted: 0, date_of_payment: '', date_of_deduction: '' }])
@@ -266,7 +262,7 @@ export default function TDSReturns() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="create" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="create">Create Return</TabsTrigger>
           <TabsTrigger value="history">History</TabsTrigger>
@@ -310,11 +306,11 @@ export default function TDSReturns() {
                 </div>
                 <div>
                   <Label htmlFor="quarter">Quarter *</Label>
-                  <Select value={formData.quarter} onValueChange={(v) => setFormData({...formData, quarter: parseInt(v)})}>
+                  <Select value={String(formData.quarter)} onValueChange={(v) => setFormData({...formData, quarter: parseInt(v)})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       {quarters.map(q => (
-                        <SelectItem key={q.value} value={q.value}>
+                        <SelectItem key={q.value} value={String(q.value)}>
                           {q.label} (Due: {q.due})
                         </SelectItem>
                       ))}

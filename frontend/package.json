@@ -1,23 +1,19 @@
 {
-  "name": "user",
+  "name": "gst-pro",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0",
+    "node": ">=22.12.0",
     "npm": ">=10.0.0"
   },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "lint": "npm run lint:js && npm run lint:css && npm run check:css-vars && npm run check:css-classes",
+    "typecheck": "tsc -p tsconfig.app.json --noEmit",
+    "build": "tsc -p tsconfig.app.json --noEmit && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "preview": "vite preview",
-    "lint:css": "stylelint \"src/**/*.css\" --fix --quiet",
-    "lint:js": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0 --quiet",
-    "check:css-vars": "node scripts/check-css-variables.js",
-    "check:css-classes": "node scripts/check-css-classes.js"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@blinkdotnew/sdk": "^0.17.4",

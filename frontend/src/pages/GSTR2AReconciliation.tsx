@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { FileText, Upload, RefreshCw, CheckCircle, XCircle, AlertTriangle, Download, Search, Filter } from 'lucide-react'
+import { FileText, Upload, RefreshCw, AlertTriangle, Download } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -14,28 +14,7 @@ import { toast } from 'sonner'
 import blink from '@/blink/client'
 import { formatCurrency, formatDate } from '@/utils/gstCalculation'
 
-interface GSTR2AInvoice {
-  id: string
-  supplier_gstin: string
-  supplier_name: string
-  invoice_number: string
-  invoice_date: string
-  invoice_value: number
-  place_of_supply: string
-  reverse_charge: boolean
-  invoice_type: string
-  rate: number
-  taxable_value: number
-  cgst: number
-  sgst: number
-  igst: number
-  cess: number
-  pos: string
-  matched: boolean
-  match_type: string
-  matched_purchase_id: string
-  discrepancy_notes: string
-}
+
 
 interface ReconciliationResult {
   period: string
@@ -80,9 +59,8 @@ const getCurrentFY = () => {
 }
 
 export default function GSTR2AReconciliation() {
-  const [activeTab, setActiveTab] = useState<'upload' | 'reconcile' | 'history'>('upload')
+  const [activeTab, setActiveTab] = useState('upload')
   const [loading, setLoading] = useState(false)
-  const [gstr2aData, setGstr2aData] = useState<GSTR2AInvoice[]>([])
   const [gstr2bData, setGstr2bData] = useState<any>(null)
   const [reconciliation, setReconciliation] = useState<ReconciliationResult | null>(null)
   const [history, setHistory] = useState<any[]>([])
@@ -255,12 +233,6 @@ export default function GSTR2AReconciliation() {
     URL.revokeObjectURL(url)
   }
 
-  const getMatchBadge = (matched: boolean, type?: string) => {
-    if (matched) {
-      return <Badge variant="default" className="flex items-center gap-1"><CheckCircle className="h-3 w-3" /> {type || 'Matched'}</Badge>
-    }
-    return <Badge variant="destructive" className="flex items-center gap-1"><XCircle className="h-3 w-3" /> Unmatched</Badge>
-  }
 
   return (
     <div className="space-y-6">
@@ -275,7 +247,7 @@ export default function GSTR2AReconciliation() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="upload" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="grid w-full grid-cols-3">
           <TabsTrigger value="upload">
             <Upload className="h-4 w-4 mr-2" />

@@ -1,6 +1,6 @@
 import { CheckCircle } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { FileText, Download, Upload, Plus, Trash2, Eye, Paperclip, Filter, Search, AlertTriangle } from 'lucide-react'
+import { FileText, Download, Upload, Trash2, Eye, Paperclip } from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -9,10 +9,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
-import { formatDate, formatCurrency } from '@/utils/gstCalculation'
+import { formatDate } from '@/utils/gstCalculation'
 
 interface DocumentAttachment {
   id: string
@@ -39,7 +38,7 @@ const transactionTypes = [
 ]
 
 export default function DocumentAttachments() {
-  const [activeTab, setActiveTab] = useState<'upload' | 'browse'>('upload')
+  const [activeTab, setActiveTab] = useState('upload')
   const [loading, setLoading] = useState(false)
   const [attachments, setAttachments] = useState<DocumentAttachment[]>([])
   const [user, setUser] = useState<any>(null)
@@ -152,7 +151,6 @@ export default function DocumentAttachments() {
       
       if (!response.ok) throw new Error('Upload failed')
       
-      const data = await response.json()
       toast.success('Attachment uploaded successfully!')
       fetchAttachments()
       
@@ -211,7 +209,7 @@ export default function DocumentAttachments() {
         </div>
       </div>
 
-      <Tabs defaultValue="upload" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="upload">
             <Upload className="h-4 w-4 mr-2" />
@@ -319,8 +317,8 @@ export default function DocumentAttachments() {
             </CardHeader>
             <CardContent>
               <div className="flex flex-wrap gap-4 mb-4">
-                <Select value={filterType} onValueChange={setFilterType} className="w-[180px]">
-                  <SelectTrigger><SelectValue placeholder="Filter by type" /></SelectTrigger>
+                <Select value={filterType} onValueChange={setFilterType}>
+                  <SelectTrigger className="w-[180px]"><SelectValue placeholder="Filter by type" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">All Types</SelectItem>
                     {transactionTypes.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}

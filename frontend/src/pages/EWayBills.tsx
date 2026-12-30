@@ -1,8 +1,8 @@
 import { copyToClipboard, downloadJSON, getStatusBadge } from '@/utils/files'
 import { Package, Plus, Trash2 } from 'lucide-react'
 import { useState, useEffect } from 'react'
-import { FileText, Download, RefreshCw, CheckCircle, Truck, MapPin, MapPinCheck, AlertTriangle, Save, Copy } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { FileText, Download, CheckCircle, Truck, MapPin, MapPinCheck, Copy } from 'lucide-react'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -85,12 +85,6 @@ interface EWayBillDocument {
   cess_val: number
 }
 
-const getCurrentFP = () => {
-  const now = new Date()
-  const month = String(now.getMonth() + 1).padStart(2, '0')
-  const year = now.getFullYear()
-  return `${month}${year}`
-}
 
 const getCurrentFY = () => {
   const now = new Date()
@@ -103,7 +97,7 @@ const getCurrentFY = () => {
 }
 
 export default function EWayBills() {
-  const [activeTab, setActiveTab] = useState<'generate' | 'history'>('generate')
+  const [activeTab, setActiveTab] = useState('generate')
   const [loading, setLoading] = useState(false)
   const [records, setRecords] = useState<EWayBillRecord[]>([])
   const [user, setUser] = useState<any>(null)
@@ -212,9 +206,9 @@ export default function EWayBills() {
       const item = { ...newItems[index] }
       
       if (['qty', 'unit_price', 'tax_rate'].includes(field)) {
-        item[field] = parseFloat(value) || 0
+        Object.assign(item, { [field]: parseFloat(value) || 0 })
       } else {
-        item[field] = value
+        Object.assign(item, { [field]: value })
       }
       
       // Auto-calculate totals
@@ -342,7 +336,7 @@ export default function EWayBills() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="generate" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="generate">
             <Truck className="h-4 w-4 mr-2" />
@@ -837,7 +831,6 @@ export default function EWayBills() {
                 )}
               </Button>
               <Button variant="outline" onClick={() => {
-                const totals = calculateTotals()
                 const docData = { ...formData, ...calculateTotals() }
                 downloadJSON(docData, `ewaybill-${formData.doc_num}.json`)
               }} disabled={formData.items.length === 0}>

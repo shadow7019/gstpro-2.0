@@ -349,6 +349,14 @@ def test_draft_review_and_entity_lifecycle(client):
     period = dict(gstin=data["gstin"], financial_year="2026-27")
     draft = client.post("/api/compliance/gst/gstr1", json=dict(period, fp="042026"))
     assert draft.json()["total_invoices"] == 1
+    transfer = "/api/compliance/import-export/start"
+    archive = client.post(transfer, json=dict(entity_id="local", job_type="export")).json()
+    assert archive["count"] == 1
+    restore = dict(entity_id="local", job_type="import", records=archive["records"])
+    assert client.post(transfer, json=restore).is_success
+    archive["records"][0]["fp"] = "052026"
+    assert client.post(transfer, json=restore).status_code == 409
+    assert len(client.get("/api/compliance/gst/returns").json()) == 1
     schedule = dict(period, entity_id=entity, return_type="GSTR-1", period="042026",
                     cron_expression="0 9 1 * *")
     key = client.post("/api/reviews", json=schedule).json()["id"]

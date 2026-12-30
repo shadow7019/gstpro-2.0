@@ -1,9 +1,8 @@
 import { useState, useEffect } from 'react'
 import { 
-  FileText, Download, Upload, Plus, Trash2, Eye, 
-  RefreshCw, CheckCircle, XCircle, AlertTriangle, 
-  Shield, CreditCard, Calendar, DollarSign
-} from 'lucide-react'
+  FileText, Download, Plus, 
+  
+  Shield, CreditCard} from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -12,7 +11,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
 import { formatCurrency, formatDate } from '@/utils/gstCalculation'
@@ -46,7 +44,7 @@ const getCurrentFY = () => {
 }
 
 export default function LUTBond() {
-  const [activeTab, setActiveTab] = useState<'create' | 'records'>('create')
+  const [activeTab, setActiveTab] = useState('create')
   const [loading, setLoading] = useState(false)
   const [records, setRecords] = useState<LUTBondRecord[]>([])
   const [user, setUser] = useState<any>(null)
@@ -58,7 +56,7 @@ export default function LUTBond() {
     financial_year: getCurrentFY(),
     bond_number: '',
     bond_amount: 0,
-    bank_guarantee: null,
+    bank_guarantee: null as Record<string, string | number> | null,
     status: 'draft',
     valid_from: new Date().toISOString().split('T')[0],
     valid_upto: new Date(new Date().getFullYear() + 1, 2, 31).toISOString().split('T')[0],
@@ -110,7 +108,6 @@ export default function LUTBond() {
       
       if (!response.ok) throw new Error('Creation failed')
       
-      const data = await response.json()
       toast.success(`${formData.type} created successfully!`)
       fetchRecords()
       setFormData({
@@ -120,7 +117,7 @@ export default function LUTBond() {
         financial_year: getCurrentFY(),
         bond_number: '',
         bond_amount: 0,
-        bank_guarantee: null,
+        bank_guarantee: null as Record<string, string | number> | null,
         status: 'draft',
         valid_from: new Date().toISOString().split('T')[0],
         valid_upto: new Date(new Date().getFullYear() + 1, 2, 31).toISOString().split('T')[0],
@@ -167,7 +164,7 @@ export default function LUTBond() {
         </Badge>
       </div>
 
-      <Tabs defaultValue="create" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="create">
             <Plus className="h-4 w-4 mr-2" />

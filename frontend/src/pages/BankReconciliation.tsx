@@ -1,10 +1,9 @@
 import { Building2 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { 
-  FileText, Download, Upload, Plus, Trash2, Eye, 
-  RefreshCw, CheckCircle, XCircle, AlertTriangle, 
-  Link2, Unlink2, Calculator, Filter, Search
-} from 'lucide-react'
+  FileText, Upload, Plus, Eye, 
+  RefreshCw, 
+  Link2} from 'lucide-react'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,7 +12,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
 import { Progress } from '@/components/ui/progress'
 import { toast } from 'sonner'
 import blink from '@/blink/client'
@@ -45,16 +43,6 @@ interface BankTransaction {
   cheque_no: string | null
 }
 
-interface ReconciliationMatch {
-  id: string
-  bank_transaction_id: string
-  gst_transaction_type: string
-  gst_transaction_id: string
-  match_type: string
-  confidence: number
-  matched_at: string
-  matched_by: string | null
-}
 
 interface ReconciliationMatchDetail {
   id: string
@@ -72,7 +60,7 @@ interface ReconciliationMatchDetail {
 }
 
 export default function BankReconciliation() {
-  const [activeTab, setActiveTab] = useState<'accounts' | 'import' | 'reconcile' | 'matches'>('accounts')
+  const [activeTab, setActiveTab] = useState('accounts')
   const [loading, setLoading] = useState(false)
   const [accounts, setAccounts] = useState<BankAccount[]>([])
   const [transactions, setTransactions] = useState<BankTransaction[]>([])
@@ -168,7 +156,6 @@ export default function BankReconciliation() {
       
       if (!response.ok) throw new Error('Failed to create account')
       
-      const data = await response.json()
       toast.success('Bank account created!')
       fetchAccounts()
       setAccountForm({
@@ -280,7 +267,7 @@ export default function BankReconciliation() {
         </div>
       </div>
 
-      <Tabs defaultValue="accounts" onValueChange={setActiveTab} className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList className="grid w-full grid-cols-4">
           <TabsTrigger value="accounts">
             <Building2 className="h-4 w-4 mr-2" />
