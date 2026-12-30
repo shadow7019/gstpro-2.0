@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import tempfile
@@ -282,6 +283,8 @@ def test_ui(page, password, folder):
 def main():
     if not Path("frontend/dist/index.html").is_file():
         raise SystemExit("Build the frontend first")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 8001))
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         password = secrets.token_urlsafe(25)

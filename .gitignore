@@ -88,3 +88,5 @@ backend/build/
 *.db-wal
 *.db-shm
 *.db-journal
+accounts.json
+*.snapshot

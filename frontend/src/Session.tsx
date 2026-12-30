@@ -52,6 +52,9 @@ export default function Session({ children }: { children: ReactNode }) {
 
   if (!session) return <p className="p-12">{message || 'Opening ledger...'}</p>
   if (!session.protected) return children
+  if (import.meta.env.VITE_BLINK_PROJECT_ID?.trim()) {
+    return <p role="alert">Protected workspaces require a local build. Clear VITE_BLINK_PROJECT_ID and rebuild.</p>
+  }
   if (!session.user) return <main className="min-h-screen bg-slate-100 grid place-items-center p-5">
     <form onSubmit={signIn} className="w-full max-w-sm bg-white p-8 rounded-xl shadow space-y-5">
       <h1 className="text-2xl font-semibold">Sign in to GST Pro</h1>

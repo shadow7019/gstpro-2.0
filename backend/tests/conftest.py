@@ -1,3 +1,4 @@
+import os
 import pytest
 import sys
 from pathlib import Path
@@ -25,3 +26,10 @@ def sample_expense_data():
         "user_state": "Karnataka",
         "invoice_number": "INV-001",
     }
+
+
+@pytest.fixture(autouse=True)
+def isolate_configuration(monkeypatch):
+    for name in list(os.environ):
+        if name == "GST_ACCOUNTS" or name.startswith("GST_SMTP_"):
+            monkeypatch.delenv(name)
