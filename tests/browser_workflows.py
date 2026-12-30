@@ -218,6 +218,9 @@ def test_ui(page, password, folder):
         tab("Reconcile")
         assert len(submit("Auto-Reconcile","/bank/reconcile")["matches"]) == 1
         tab("Matches")
+        submit("Undo match", "/bank/matches/")
+        tab("Reconcile")
+        assert len(submit("Auto-Reconcile","/bank/reconcile")["matches"]) == 1
 
     def audit():
         go("/compliance/audit")

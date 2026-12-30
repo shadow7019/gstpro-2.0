@@ -25,6 +25,8 @@ from backend.config import BASE_DIR, DB_PATH
 
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from bisect import bisect_left
+import hashlib
 from decimal import Decimal, ROUND_HALF_UP
 from backend.access import Accounts, Login
 from backend.mail import send_notice
@@ -1439,6 +1441,18 @@ async def init_database():
             await db.execute(f"""
                 CREATE TRIGGER IF NOT EXISTS prevent_audit_{operation} BEFORE {operation} ON audit_logs
                 BEGIN SELECT RAISE(ABORT, 'Audit records are append-only'); END
+            """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS statement_imports (
+                account_id TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(account_id, digest))
+        """)
+        for table, kind in (("expenses", "expense"), ("income", "income")):
+            await db.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS clear_match_{table} AFTER DELETE ON {table}
+                BEGIN
+                    DELETE FROM reconciliation_matches
+                    WHERE gst_transaction_id=OLD.id AND gst_transaction_type='{kind}';
+                END
             """)
         audited = ("expenses", "income", "business_entities", "gst_returns", "bank_transactions",
                    "reconciliation_matches", "bank_accounts", "document_attachments", "itr_filings",
@@ -3292,7 +3306,7 @@ class Statement(BankScope):
 
 class MatchOptions(BankScope):
     tolerance_days: int = Field(default=3, ge=0, le=30)
-    amount_tolerance: float = Field(default=1, ge=0, allow_inf_nan=False)
+    amount_tolerance: float = Field(default=0, ge=0, le=100, multiple_of=0.01)
 
 
 class ManualMatch(BankScope):
@@ -3312,13 +3326,15 @@ async def import_bank_statement(statement: Statement):
         rows = []
         try:
             reader.fieldnames = [key.lower().strip() for key in reader.fieldnames or []]
+            if len(set(reader.fieldnames)) != len(reader.fieldnames):
+                raise ValueError
             if not {"date", "description", "debit", "credit"}.issubset(reader.fieldnames):
                 raise HTTPException(422, "Expected Date, Description, Debit and Credit columns")
             for row in reader:
                 if None in row or len(rows) >= 20000:
                     raise ValueError
                 debit, credit, balance = (float(row.get(key) or 0) for key in ("debit", "credit", "balance"))
-                if not all(abs(n) <= 1e14 for n in (debit, credit, balance)):
+                if not all(abs(n) <= 1e12 and n == paise(n) / 100 for n in (debit, credit, balance)):
                     raise ValueError
                 if not (debit > 0 == credit or credit > 0 == debit):
                     raise ValueError
@@ -3330,6 +3346,12 @@ async def import_bank_statement(statement: Statement):
             raise HTTPException(422, f"Invalid statement row {reader.line_num}") from exc
         if not rows:
             raise HTTPException(422, "No statement rows")
+        normalized = sorted(json.dumps(row[3:-1]) for row in rows)
+        digest = hashlib.sha256(json.dumps(normalized).encode()).hexdigest()
+        inserted = await db.execute("INSERT OR IGNORE INTO statement_imports VALUES (?,?)",
+                                    (statement.account_id, digest))
+        if not inserted.rowcount:
+            raise HTTPException(409, "This statement has already been imported")
         await db.executemany("""
             INSERT INTO bank_transactions (id, entity_id, account_id, date, description, debit,
               credit, balance, reference, cheque_no, raw_data, created_at)
@@ -3360,6 +3382,33 @@ async def manual_match(options: ManualMatch):
     return await match_transactions(options)
 
 
+def unique_candidates(source, targets, options):
+    """Return only rows with exactly one candidate in the date and amount window."""
+    index = {}
+    for key, day, kind, amount in targets:
+        index.setdefault((kind, date.fromisoformat(day).toordinal()), []).append((amount, key))
+    for entries in index.values():
+        entries.sort()
+    tolerance = paise(options.amount_tolerance)
+    result = {}
+    for key, day, kind, amount in source:
+        ordinal = date.fromisoformat(day).toordinal()
+        candidate = None
+        for delta in range(-options.tolerance_days, options.tolerance_days + 1):
+            entries = index.get((kind, ordinal + delta), ())
+            start = bisect_left(entries, (amount - tolerance,))
+            end = bisect_left(entries, (amount + tolerance + 1,))
+            if end == start:
+                continue
+            if end - start > 1 or candidate is not None:
+                break
+            candidate = entries[start][1]
+        else:
+            if candidate is not None:
+                result[key] = candidate
+    return result
+
+
 async def match_transactions(options: MatchOptions | ManualMatch):
     manual = isinstance(options, ManualMatch)
     matches = []
@@ -3377,34 +3426,25 @@ async def match_transactions(options: MatchOptions | ManualMatch):
         """)
         used = {row[0] for row in await db.execute_fetchall(
             "SELECT gst_transaction_id FROM reconciliation_matches")}
-        by_day = {}
-        for key, day, calculation, kind in ledger:
-            total = json.loads(calculation)["total_amount"]
-            by_day.setdefault((kind, date.fromisoformat(day)), []).append((key, total))
-        for bank_id, day, debit, credit in bank:
-            if manual and options.bank_id != bank_id:
-                continue
-            kind = "expense" if debit else "income"
-            if manual:
-                candidates = [options.ledger_id for key, _, _, side in ledger
-                              if key == options.ledger_id and side == kind and key not in used]
-            else:
-                candidates = []
-                for offset in range(-options.tolerance_days, options.tolerance_days + 1):
-                    target = date.fromisoformat(day) + timedelta(days=offset)
-                    for key, amount in by_day.get((kind, target), []):
-                        if key not in used and abs(amount - (debit or credit)) <= options.amount_tolerance:
-                            candidates.append(key)
-            if len(candidates) != 1:
-                continue
-            key = candidates[0]
-            used.add(key)
+        available = [(key, day, kind, paise(json.loads(calc)["total_amount"]))
+                     for key, day, calc, kind in ledger if key not in used]
+        pending = [(key, day, "expense" if debit else "income", paise(debit or credit))
+                   for key, day, debit, credit in bank]
+        if manual:
+            pairs = [(bid, kind, key) for bid, _, kind, _ in pending if bid == options.bank_id
+                     for key, _, side, _ in available if key == options.ledger_id and side == kind]
+        else:
+            forward = unique_candidates(pending, available, options)
+            reverse = unique_candidates(available, pending, options)
+            pairs = [(bid, kind, forward[bid]) for bid, _, kind, _ in pending
+                     if bid in forward and reverse.get(forward[bid]) == bid]
+        for bank_id, kind, key in pairs:
             await db.execute("""
                 INSERT INTO reconciliation_matches (id, bank_transaction_id, gst_transaction_type,
                   gst_transaction_id, match_type, confidence, matched_at, matched_by)
                 VALUES (?,?,?,?,?,?,?,?)
             """, (str(uuid.uuid4()), bank_id, kind, key, "manual" if manual else "auto",
-                  100 if manual else 90, utc_now().isoformat(), "local" if manual else "system"))
+                  100 if manual else 90, utc_now().isoformat(), actor.get() if manual else "system"))
             matches.append({"bank_transaction_id": bank_id, "gst_transaction_id": key})
         if manual and not matches:
             raise HTTPException(409, "Unknown, already matched or incompatible transaction")
@@ -3412,8 +3452,21 @@ async def match_transactions(options: MatchOptions | ManualMatch):
     return {"matches": matches}
 
 
+@api_router.delete("/compliance/bank/matches/{match_id}")
+async def undo_match(match_id: str, account_id: str):
+    async with connection() as db:
+        result = await db.execute("""
+            DELETE FROM reconciliation_matches WHERE id=? AND bank_transaction_id IN
+            (SELECT id FROM bank_transactions WHERE account_id=?)
+        """, (match_id, account_id))
+        if not result.rowcount:
+            raise HTTPException(404, "Match not found for this account")
+        await db.commit()
+    return {"removed": match_id}
+
+
 @api_router.get("/compliance/bank/reconciliation-matches")
-async def get_reconciliation_matches(entity_id: str):
+async def get_reconciliation_matches(entity_id: str, account_id: str = None):
     """Get reconciliation matches"""
     try:
         async with connection() as db:
@@ -3421,9 +3474,9 @@ async def get_reconciliation_matches(entity_id: str):
                 SELECT rm.*, bt.date as bank_date, bt.description as bank_desc, bt.debit, bt.credit
                 FROM reconciliation_matches rm
                 JOIN bank_transactions bt ON rm.bank_transaction_id = bt.id
-                WHERE bt.entity_id = ?
+                WHERE bt.entity_id = ? AND (? IS NULL OR bt.account_id=?)
                 ORDER BY rm.matched_at DESC
-            ''', (entity_id,)) as cursor:
+            ''', (entity_id, account_id, account_id)) as cursor:
                 rows = await cursor.fetchall()
         
         matches = []

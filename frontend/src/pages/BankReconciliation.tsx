@@ -120,10 +120,22 @@ export default function BankReconciliation() {
     }
   }
 
+  const undoMatch = async (id: string) => {
+    try {
+      const response = await fetch('/api/compliance/bank/matches/' + id + '?account_id=' + selectedAccount,
+        { method: 'DELETE' })
+      if (!response.ok) throw new Error('Could not remove match')
+      await Promise.all([fetchMatches(), fetchTransactions()])
+      toast.success('Match removed')
+    } catch (error) {
+      toast.error(String(error))
+    }
+  }
+
   const fetchMatches = async () => {
     if (!selectedAccount) return
     try {
-      const response = await fetch(`/api/compliance/bank/reconciliation-matches?entity_id=${user?.id}`)
+      const response = await fetch(`/api/compliance/bank/reconciliation-matches?entity_id=${user?.id}&account_id=${selectedAccount}`)
       if (response.ok) {
         const data = await response.json()
         setMatches(data)
@@ -176,7 +188,7 @@ export default function BankReconciliation() {
 
   const [statement, setStatement] = useState<File | null>(null)
   const [days, setDays] = useState(3)
-  const [amount, setAmount] = useState(1)
+  const [amount, setAmount] = useState(0)
 
   const handleImportStatement = async () => {
     if (!statement || !selectedAccount || statement.size > 5242880) {
@@ -687,7 +699,9 @@ export default function BankReconciliation() {
                           <Progress value={match.confidence} className="w-24 h-2" />
                           <span className="text-sm ml-2">{match.confidence}%</span>
                         </TableCell>
-                        <TableCell>{formatDate(match.matched_at.split('T')[0])}</TableCell>
+                        <TableCell>{formatDate(match.matched_at.split('T')[0])}
+                          <Button variant="outline" size="sm" onClick={() => undoMatch(match.id)}>Undo match</Button>
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
