@@ -462,6 +462,10 @@ def test_paise(client):
     calc = client.post("/api/income", json=entry).json()["gst_calculation"]
     assert calc["total_amount"] == 0.30 and calc["total_gst"] == 0.05
     assert calc["cgst"] + calc["sgst"] == 0.05
+    for amount in (0.10, 0.20):
+        assert client.post("/api/income", json=dict(entry, base_amount=amount)).is_success
+    summary = client.get("/api/gst-summary").json()
+    assert summary["total_sales"] == 0.66 and summary["output_gst"] == 0.11
     entry["base_amount"] = 0.001
     assert client.post("/api/income", json=entry).status_code == 422
 

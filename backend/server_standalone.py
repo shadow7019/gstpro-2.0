@@ -1710,40 +1710,27 @@ async def get_income():
 @api_router.get("/gst-summary", response_model=GSTSummary)
 async def get_gst_summary():
     try:
-        summary = GSTSummary()
-        
-        # Get all income records
         async with connection() as db:
-            async with db.execute('SELECT gst_calculation FROM income') as cursor:
-                income_rows = await cursor.fetchall()
-            
-            for row in income_rows:
-                gst_calc_dict = json.loads(row[0])
-                gst_calc = GSTCalculation(**gst_calc_dict)
-                summary.total_sales += gst_calc.total_amount
-                summary.output_gst += gst_calc.total_gst
-                summary.cgst_liability += gst_calc.cgst
-                summary.sgst_liability += gst_calc.sgst
-                summary.igst_liability += gst_calc.igst
-            
-            # Get all expense records
-            async with db.execute('SELECT gst_calculation FROM expenses') as cursor:
-                expense_rows = await cursor.fetchall()
-            
-            for row in expense_rows:
-                gst_calc_dict = json.loads(row[0])
-                gst_calc = GSTCalculation(**gst_calc_dict)
-                summary.total_purchases += gst_calc.total_amount
-                summary.input_tax_credit += gst_calc.total_gst
-                
-                # Subtract input GST from liability
-                summary.cgst_liability -= gst_calc.cgst
-                summary.sgst_liability -= gst_calc.sgst
-                summary.igst_liability -= gst_calc.igst
-        
-        summary.net_gst_liability = summary.output_gst - summary.input_tax_credit
-        
-        return summary
+            await db.execute("BEGIN")
+            sales = [json.loads(row[0]) for row in await db.execute_fetchall(
+                "SELECT gst_calculation FROM income")]
+            purchases = [json.loads(row[0]) for row in await db.execute_fetchall(
+                "SELECT gst_calculation FROM expenses")]
+
+        def total(rows, field):
+            return sum(paise(row.get(field, 0)) for row in rows)
+
+        def net(field):
+            return (total(sales, field) - total(purchases, field)) / 100
+
+        return GSTSummary(
+            total_sales=total(sales, "total_amount") / 100,
+            total_purchases=total(purchases, "total_amount") / 100,
+            output_gst=total(sales, "total_gst") / 100,
+            input_tax_credit=total(purchases, "total_gst") / 100,
+            net_gst_liability=net("total_gst"),
+            cgst_liability=net("cgst"), sgst_liability=net("sgst"), igst_liability=net("igst")
+        )
     except HTTPException:
         raise
     except Exception as exc:
@@ -2212,42 +2199,19 @@ async def generate_gstr3b(request: GSTR3BRequest):
                 expense_rows = await cursor.fetchall()
         
         # Calculate totals
-        taxable_outward = 0.0
-        zero_rated_outward = 0.0
-        exempt_outward = 0.0
-        total_outward = 0.0
-        total_itc = 0.0
-        igst_liability = 0.0
-        cgst_liability = 0.0
-        sgst_liability = 0.0
-        
-        for row in income_rows:
-            gst_calc = json.loads(row[0])
-            if gst_calc.get('gst_rate'):
-                taxable_outward += gst_calc.get('base_amount', 0)
-            total_outward += gst_calc.get('base_amount', 0)
-            igst_liability += gst_calc.get('igst', 0)
-            cgst_liability += gst_calc.get('cgst', 0)
-            sgst_liability += gst_calc.get('sgst', 0)
-        
-        for row in expense_rows:
-            gst_calc = json.loads(row[0])
-            total_itc += gst_calc.get('total_gst', 0)
-        
-        exempt_outward = total_outward - taxable_outward - zero_rated_outward
-        
-        # Auto-fill request with calculated values
-        request.taxable_outward = taxable_outward
-        request.zero_rated_outward = zero_rated_outward
-        request.exempt_outward = exempt_outward
-        request.total_outward = total_outward
-        request.itc_available = total_itc
-        request.itc_net = total_itc - request.itc_reversed
-        request.igst_liability = igst_liability
-        request.cgst_liability = cgst_liability
-        request.sgst_liability = sgst_liability
-        request.total_liability = igst_liability + cgst_liability + sgst_liability
-        
+        sales = [json.loads(row[0]) for row in income_rows]
+        request.taxable_outward = money_sum(row["base_amount"] for row in sales if row.get("gst_rate"))
+        request.zero_rated_outward = 0
+        request.exempt_outward = money_sum(row["base_amount"] for row in sales if not row.get("gst_rate"))
+        request.total_outward = money_sum(row["base_amount"] for row in sales)
+        request.itc_available = money_sum(json.loads(row[0])["total_gst"] for row in expense_rows)
+        request.itc_net = money_sum((request.itc_available, -request.itc_reversed))
+        request.igst_liability = money_sum(row.get("igst", 0) for row in sales)
+        request.cgst_liability = money_sum(row.get("cgst", 0) for row in sales)
+        request.sgst_liability = money_sum(row.get("sgst", 0) for row in sales)
+        request.total_liability = money_sum((request.igst_liability, request.cgst_liability,
+                                             request.sgst_liability))
+
         # Save GSTR-3B
         return_id = str(uuid.uuid4())
         async with connection() as db:
