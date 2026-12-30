@@ -1,193 +1,62 @@
-# GST Pro - Automated GST & Tax Platform
+# GST Pro
 
-A comprehensive desktop application for GST calculations, expense tracking, and tax advice for Indian businesses.
+A single-user ledger and GST draft workspace. The verified configuration runs locally on Windows with the default browser, FastAPI and SQLite. It requires no cloud account. Treat calculations as estimates. Government submission, registration and email delivery are unavailable. See [the release assessment](REPORT.md) before using real records.
 
-## 🚀 Features
+## Windows quick start
 
-- **Expense Tracking**: Add and categorize business expenses
-- **GST Calculations**: Automatic GST calculations with state-wise rates
-- **Income Management**: Track and manage business income
-- **Tax Advice**: AI-powered tax consultation
-- **Offline Operation**: Runs completely offline once installed
-- **Cross-Platform**: Available for Windows, macOS, and Linux
+The unsigned GSTPro.exe bundles the UI and API. Run it as a normal user, keep the console open, and browse to http://127.0.0.1:8001 if the browser does not open. Stop with Ctrl+C. Use one instance. The database is %LOCALAPPDATA%\GSTPro\gst_data.db by default.
 
-## 📥 Download & Install
+## Build and run from source
 
-### Option 1: Download Pre-built Installers (Recommended)
+Use Python 3.12, Node 24 and Yarn Classic 1.22.22. The following commands start at the root of this source archive or a checkout containing these commits. The remote branch has not been updated. Install Yarn with npm install --global yarn@1.22.22 if needed.
 
-**📦 Latest Release: [Download GST Pro v1.0.0](https://github.com/shadow7019/gst-pro/releases/latest)**
+### PowerShell
 
-1. Go to the [Releases page](https://github.com/shadow7019/gst-pro/releases)
-2. Download the installer for your operating system:
-   - **Windows**: `GST-Pro-Setup-1.0.0.exe`
-   - **macOS**: `GST-Pro-1.0.0.dmg`
-   - **Linux**: `GST-Pro-1.0.0.AppImage`
-3. Run the installer and follow the setup instructions
-4. Launch GST Pro from your applications menu
+~~~powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r backend/requirements-test.txt
+yarn --cwd frontend install --frozen-lockfile
+yarn --cwd frontend build
+.\.venv\Scripts\python.exe -m backend.desktop
+~~~
 
-> **Note**: First-time users may see a security warning. This is normal for new applications. Click "More info" → "Run anyway" on Windows or allow the app in System Preferences on macOS.
+### Bash
 
-### Option 2: Build from Source
+~~~bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r backend/requirements-test.txt
+yarn --cwd frontend install --frozen-lockfile
+yarn --cwd frontend build
+python -m backend.desktop
+~~~
 
-#### Prerequisites
-- **Python 3.8+** with pip
-- **Node.js 16+** with yarn
-- **Git**
+The build runs strict TypeScript checks and Vite. Start the server after building so the route fallback sees frontend/dist. For hot reload use python -m backend.server_standalone in the activated environment and yarn --cwd frontend dev in another terminal. Visit http://127.0.0.1:3000. Vite forwards /api to port 8001. API documentation lives at http://127.0.0.1:8001/docs. A static frontend alone cannot run the local ledger.
 
-#### Build Steps
+## Test and package
 
-1. **Clone the repository**:
-```bash
-git clone https://github.com/shadow7019/gst-pro.git
-cd gst-pro
-```
+~~~powershell
+.\.venv\Scripts\python.exe -m pytest backend/tests
+yarn --cwd frontend test
+yarn --cwd frontend typecheck
+yarn --cwd frontend build
+.\.venv\Scripts\python.exe -m backend.build_executable
+~~~
 
-2. **Install backend dependencies**:
-```bash
-cd backend
-pip install -r requirements_standalone.txt
-pip install pyinstaller
-```
+Bash users can substitute python in the active environment. PyInstaller builds for the current OS under backend/dist. Windows was tested. To run the optional live checks, stop other instances, set GST_DB_PATH to an unused file, start the server and run .\.venv\Scripts\python.exe backend_test.py in another terminal. Those checks write sample transactions. Never run them against your working database.
 
-3. **Install frontend dependencies**:
-```bash
-cd ../frontend
-yarn install
-```
+## Operations and configuration
 
-4. **Build desktop application**:
-```bash
-# From project root directory
-chmod +x build-desktop.sh
-./build-desktop.sh
-```
+* Source builds use gst_data.db at the repository root. Set GST_DB_PATH to a file under an existing writable private directory before launching to choose another ledger. The parent directory must exist. Keep this database out of source control and shared folders.
+* Set GST_NO_BROWSER=1 to skip automatic browser launch. No environment file is required. To back up, stop GST Pro and copy the database to private storage. Restore only with the application stopped. Test upgrades on a copy. The draft archive is not a full backup.
+* No application login or database encryption protects local records. Use a private OS account and encrypted storage. Other processes on the machine may access the API. Never expose it on a network. Host and origin filtering are defense in depth.
+* VITE_BLINK_PROJECT_ID is an optional public build-time project ID for the legacy Blink account, ledger and AI path. It enables external data transfer. It does not synchronize compliance records or authenticate the local API. Leave it unset for local operation. Never put credentials in VITE variables.
+* If Yarn reports missing files in Vite, retry yarn --cwd frontend install --force --frozen-lockfile --cache-folder ../.yarn-clean. Use a new empty cache location. Stop any existing process listening on port 8001 before launching the app.
 
-5. **Find your installers**:
-The built installers will be available in `frontend/dist/`:
-- Windows: `.exe` installer
-- macOS: `.dmg` installer
-- Linux: `.AppImage` file
+## Workflow
 
-## 🛠️ Development
+Add income and expenses first. Record the supplier GSTIN and invoice number for purchase matching. Review totals in Dashboard and Reports. The local Tax Guide uses rules. Verify rates, classifications and dates independently.
 
-### Web Development Mode
+For bank CSV imports choose an account and use UTF-8 with Date, Description, Debit, Credit and optionally Balance, Reference, Cheque No. Use YYYY-MM-DD and one positive debit or credit per row. Import each file once. Automatic reconciliation skips ambiguous ledger candidates. Verify matches before relying on them.
 
-1. **Start backend server**:
-```bash
-cd backend
-python server.py
-```
-
-2. **Start frontend development server**:
-```bash
-cd frontend
-yarn start
-```
-
-3. **Access the application**:
-Open http://localhost:3000 in your browser
-
-### Desktop Development Mode
-
-```bash
-cd frontend
-yarn electron-dev
-```
-
-This starts both the React development server and Electron app simultaneously.
-
-## 📁 Project Structure
-
-```
-gst-pro/
-├── backend/                 # Python FastAPI backend
-│   ├── server.py           # Web server
-│   ├── server_standalone.py # Desktop server
-│   ├── build_executable.py # Build script
-│   └── requirements.txt    # Dependencies
-├── frontend/               # React frontend
-│   ├── src/               # Source code
-│   ├── public/            # Static assets
-│   └── package.json       # Dependencies
-├── build-desktop.sh       # Desktop build script
-└── README.md              # This file
-```
-
-## 🔧 Configuration
-
-### Backend Configuration
-- Database: SQLite (automatically created)
-- Port: 8000 (web), 8001 (desktop)
-- CORS: Configured for local development
-
-### Frontend Configuration
-- Framework: React 18
-- UI Components: Shadcn/ui
-- Styling: Tailwind CSS
-- Desktop: Electron
-
-## 📊 Usage
-
-### Adding Expenses
-1. Navigate to "Add Expense" tab
-2. Fill in expense details (date, amount, category, vendor)
-3. Select vendor state for accurate GST calculation
-4. Click "Add Expense"
-
-### Viewing Reports
-- **Dashboard**: Overview of expenses and GST summary
-- **Expenses**: Detailed expense list with filtering
-- **GST Summary**: Breakdown of GST calculations
-
-### Tax Consultation
-- Use the "Tax Advice" feature for AI-powered tax guidance
-- Ask questions about GST rates, compliance, and deductions
-
-## 🛡️ Privacy & Security
-
-- **100% Local**: All data stays on your computer
-- **No Cloud Dependency**: Works completely offline
-- **Secure Storage**: Local SQLite database
-- **No Data Transmission**: No personal data sent to external servers
-
-## 🤝 Contributing
-
-We welcome contributions! Please see our [Contributing Guidelines](CONTRIBUTING.md) for details.
-
-### Quick Start for Contributors
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-### Releasing
-
-For maintainers, to create a new release:
-
-```bash
-# Prepare release (updates version numbers and creates git tag)
-./prepare-release.sh 1.0.1
-
-# Push changes and tag
-git push origin main
-git push origin v1.0.1
-
-# GitHub Actions will automatically build and create the release
-```
-
-## 📝 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 💬 Support
-
-If you encounter any issues or have questions:
-1. Check the [Issues](https://github.com/shadow7019/gst-pro/issues) page
-2. Create a new issue with detailed information
-3. Include your operating system and error messages
-
----
-
-**Made with ❤️ for Indian businesses**
+GST returns are local drafts. Import and export transfers GST Pro JSON draft archives for the whole ledger, across registrations. Supplier matching supports the b2b / inv / itms JSON subset. Scheduled review API examples are in REPORT.md. A failed filing status means no submission was confirmed.
