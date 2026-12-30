@@ -455,3 +455,12 @@ def test_tds_and_local_permissions(client):
     assert client.patch(access+"/accept").is_success
     assert client.patch(access+"/revoke").is_success
     assert client.patch(access+"/accept").status_code == 409
+
+
+def test_paise(client):
+    entry = dict(date="2026-04-01", description="Sale", base_amount=0.25)
+    calc = client.post("/api/income", json=entry).json()["gst_calculation"]
+    assert calc["total_amount"] == 0.30 and calc["total_gst"] == 0.05
+    assert calc["cgst"] + calc["sgst"] == 0.05
+    entry["base_amount"] = 0.001
+    assert client.post("/api/income", json=entry).status_code == 422

@@ -24,6 +24,7 @@ import re
 from backend.config import BASE_DIR, DB_PATH
 
 from contextvars import ContextVar
+from decimal import Decimal, ROUND_HALF_UP
 from backend.access import Accounts, Login
 from backend.mail import send_notice
 import asyncio
@@ -105,7 +106,7 @@ class ExpenseCreate(BaseModel):
     date: date
     description: str = Field(min_length=1, max_length=500)
     category: ExpenseCategory
-    base_amount: float = Field(gt=0, le=1e14)
+    base_amount: float = Field(gt=0, le=1e12, multiple_of=0.01)
     vendor_name: str = ""
     vendor_gstin: str = Field(default="", pattern="^([0-9A-Z]{15})?$")
     vendor_state: str = ""
@@ -130,7 +131,7 @@ class IncomeCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False)
     date: date
     description: str = Field(min_length=1, max_length=500)
-    base_amount: float = Field(gt=0, le=1e14)
+    base_amount: float = Field(gt=0, le=1e12, multiple_of=0.01)
     client_name: str = ""
     client_state: str = ""
     user_state: str = Field(default="Karnataka", min_length=1, max_length=80)
@@ -1457,6 +1458,14 @@ def get_gst_rate_for_category(category: ExpenseCategory) -> float:
     }
     return gst_rates.get(category, 18.0)
 
+def paise(value):
+    return int((Decimal(str(value)) * 100).to_integral_value(rounding=ROUND_HALF_UP))
+
+
+def money_sum(values):
+    return sum(paise(value) for value in values) / 100
+
+
 def calculate_gst(base_amount: float, user_state: str, vendor_state: str, category: ExpenseCategory = None, is_income: bool = False, applicable: bool = True) -> GSTCalculation:
     """Calculate GST based on interstate/intrastate transaction"""
     if category:
@@ -1476,7 +1485,9 @@ def calculate_gst(base_amount: float, user_state: str, vendor_state: str, catego
             is_interstate=is_interstate
         )
     
-    total_gst = (base_amount * gst_rate) / 100
+    base = paise(base_amount)
+    tax = (base * int(gst_rate) + 50) // 100
+    total_gst = tax / 100
     
     if is_interstate:
         return GSTCalculation(
@@ -1484,19 +1495,19 @@ def calculate_gst(base_amount: float, user_state: str, vendor_state: str, catego
             gst_rate=gst_rate,
             igst=total_gst,
             total_gst=total_gst,
-            total_amount=base_amount + total_gst,
+            total_amount=(base + tax) / 100,
             is_interstate=True
         )
     else:
-        cgst = total_gst / 2
-        sgst = total_gst / 2
+        cgst = (tax // 2) / 100
+        sgst = (tax - tax // 2) / 100
         return GSTCalculation(
             base_amount=base_amount,
             gst_rate=gst_rate,
             cgst=cgst,
             sgst=sgst,
             total_gst=total_gst,
-            total_amount=base_amount + total_gst,
+            total_amount=(base + tax) / 100,
             is_interstate=False
         )
 
@@ -1940,8 +1951,8 @@ async def calculate_itr(request: ITRFilingRequest):
                 expense_rows = await cursor.fetchall()
         
         # Calculate gross income
-        total_income = round(sum(row[3] for row in income_rows), 2)
-        total_expenses = round(sum(row[4] for row in expense_rows), 2)
+        total_income = round(money_sum(row[3] for row in income_rows), 2)
+        total_expenses = round(money_sum(row[4] for row in expense_rows), 2)
         gross_total_income = max(0, round(total_income - total_expenses, 2))
         age = year - request.dob.year - ((request.dob.month, request.dob.day) > (3, 31))
         old_calc = ITROldRegimeCalculation()
@@ -2119,11 +2130,11 @@ async def generate_gstr1(request: GSTR1Request):
             "fp": request.fp,
             "financial_year": request.financial_year,
             "total_invoices": len(items),
-            "total_value": sum(i.invoice_value for i in items),
-            "total_taxable": sum(i.taxable_value for i in items),
-            "total_cgst": sum(i.cgst for i in items),
-            "total_sgst": sum(i.sgst for i in items),
-            "total_igst": sum(i.igst for i in items),
+            "total_value": money_sum(i.invoice_value for i in items),
+            "total_taxable": money_sum(i.taxable_value for i in items),
+            "total_cgst": money_sum(i.cgst for i in items),
+            "total_sgst": money_sum(i.sgst for i in items),
+            "total_igst": money_sum(i.igst for i in items),
             "items": [item.model_dump() for item in items],
             "status": "draft"
         }
@@ -2240,8 +2251,8 @@ async def generate_gstr9(request: GSTR9Request):
                 expense_rows = await cursor.fetchall()
         
         # Calculate annual totals
-        supplies = sum(json.loads(row[0])["base_amount"] for row in income_rows)
-        credits = sum(json.loads(row[0])["total_gst"] for row in expense_rows)
+        supplies = money_sum(json.loads(row[0])["base_amount"] for row in income_rows)
+        credits = money_sum(json.loads(row[0])["total_gst"] for row in expense_rows)
         classified = request.b2b_supplies + request.b2c_supplies + request.export_supplies + request.exempt_supplies
         allocated = request.itc_on_inputs + request.itc_on_capital_goods + request.itc_on_input_services
         request.unclassified_supplies = round(supplies - classified, 2)
@@ -2330,8 +2341,8 @@ async def generate_tds_return(request: TDSReturnRequest):
             ))
             await db.commit()
         
-        total_tax = sum(p.tax_deducted for p in request.payments)
-        total_amount = sum(p.amount_paid for p in request.payments)
+        total_tax = money_sum(p.tax_deducted for p in request.payments)
+        total_amount = money_sum(p.amount_paid for p in request.payments)
         
         return {
             "id": return_id,

@@ -64,7 +64,9 @@ export function calculateGst(
     }
   }
   
-  const totalGst = (baseAmount * gstRate) / 100
+  const base = Math.round(baseAmount * 100)
+  const tax = Math.floor((base * gstRate + 50) / 100)
+  const totalGst = tax / 100
   
   if (isInterstate) {
     // Interstate - IGST
@@ -75,13 +77,13 @@ export function calculateGst(
       sgst: 0,
       igst: totalGst,
       totalGst,
-      totalAmount: baseAmount + totalGst,
+      totalAmount: (base + tax) / 100,
       isInterstate: true
     }
   } else {
     // Intrastate - CGST + SGST
-    const cgst = totalGst / 2
-    const sgst = totalGst / 2
+    const cgst = Math.floor(tax / 2) / 100
+    const sgst = Math.ceil(tax / 2) / 100
     return {
       baseAmount,
       gstRate,
@@ -89,7 +91,7 @@ export function calculateGst(
       sgst,
       igst: 0,
       totalGst,
-      totalAmount: baseAmount + totalGst,
+      totalAmount: (base + tax) / 100,
       isInterstate: false
     }
   }
