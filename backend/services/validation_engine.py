@@ -24,6 +24,7 @@ class ValidationEngine:
     
     async def initialize(self):
         """Load validation rules and master data"""
+        self.rules_cache.clear()
         await self._load_rules()
         await self._load_master_data()
     
@@ -48,8 +49,8 @@ class ValidationEngine:
                         'severity': rule[5],
                         'rule_type': rule[6],
                         'rule_config': json.loads(rule[7]) if rule[7] else {},
-                        'applies_to_return_types': json.loads(rule[10]) if rule[10] else [],
-                        'applies_to_entity_types': json.loads(rule[11]) if rule[11] else []
+                        'applies_to_return_types': json.loads(rule[9]) if rule[9] else [],
+                        'applies_to_entity_types': json.loads(rule[10]) if rule[10] else []
                     })
     
     async def _load_master_data(self):
@@ -162,7 +163,7 @@ class ValidationEngine:
         
         # Get applicable rules
         category = self._get_category_for_return_type(return_type)
-        rules = self.rules_cache.get(category, [])
+        rules = list(self.rules_cache.get(category, []))
         
         # Also get master data rules
         master_rules = self.rules_cache.get('MASTER', [])
@@ -183,7 +184,8 @@ class ValidationEngine:
             try:
                 errors.extend(await self._execute_rule(rule, filing_data))
             except Exception as e:
-                logger.error(f"Error executing rule {rule['code']}: {e}")
+                logger.exception("Rule failed")
+                errors.append({"code": rule["code"], "message": "Rule execution failed"})
         
         return errors
     
@@ -432,19 +434,20 @@ class ValidationEngine:
         return errors
     
     async def _validate_schema(self, rule: Dict, data: Dict) -> List[Dict]:
-        """Validate against JSON schema"""
-        errors = []
-        # TODO: Implement JSON schema validation
-        return errors
-    
+        schema = rule["rule_config"]
+        missing = [key for key in schema["required"] if data.get(key) in (None, "")]
+        return [{"code": rule["code"], "field": key, "severity": rule["severity"],
+                 "message": "Required field missing"} for key in missing]
+
     async def _validate_cross_entity(self, rule: Dict, data: Dict) -> List[Dict]:
-        """Validate across entities (for multi-entity consolidation)"""
-        errors = []
-        # TODO: Cross-entity validation logic
+        registrations = [entity.get("gstin") for entity in data["entities"]]
+        if not registrations or len(set(registrations)) != len(registrations) or not all(
+                self._validate_gstin(key) for key in registrations):
+            return [{"code": rule["code"], "message": "Missing, invalid or repeated registration"}]
         return []
-    
+
     def _validate_gstin(self, gstin: str) -> bool:
-        """Validate GSTIN format and checksum"""
+        """Validate GSTIN syntax"""
         if not gstin or len(gstin) != 15:
             return False
         
@@ -453,7 +456,6 @@ class ValidationEngine:
         if not re.match(pattern, gstin):
             return False
         
-        # Validate checksum (simplified - real algorithm is more complex)
         return True
     
     def _validate_pan(self, pan: str) -> bool:

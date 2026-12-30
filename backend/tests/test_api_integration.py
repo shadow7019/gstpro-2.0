@@ -335,3 +335,28 @@ def test_refund_is_local_only(client):
     assert response["arn"] is None
     saved = client.get("/api/compliance/refund/applications?entity_id=local").json()
     assert saved[0]["status"] == "draft"
+
+
+def test_draft_review_and_entity_lifecycle(client):
+    entities = "/api/compliance/entities"
+    data = dict(name="Books", gstin="29ABCDE1234F1Z1", pan="ABCDE1234F", address="Street",
+                city="City", state="Karnataka", pincode="560001")
+    entity = client.post(entities, json=data).json()["id"]
+    assert client.post(entities, json=data).status_code == 409
+    assert client.patch(entities + "/missing/set-default").status_code == 404
+    assert client.get(entities).json()[0]["is_default"]
+    client.post("/api/income", json=dict(date="2026-04-01", description="Sale", base_amount=100))
+    period = dict(gstin=data["gstin"], financial_year="2026-27")
+    draft = client.post("/api/compliance/gst/gstr1", json=dict(period, fp="042026"))
+    assert draft.json()["total_invoices"] == 1
+    schedule = dict(period, entity_id=entity, return_type="GSTR-1", period="042026",
+                    cron_expression="0 9 1 * *")
+    key = client.post("/api/reviews", json=schedule).json()["id"]
+    assert client.post(f"/api/reviews/{key}/run").is_success
+    job = client.get("/api/reviews").json()["jobs"][0]
+    assert job["status"] == "failed" and job["acknowledgment_no"] is None
+    assert job["validation_errors"] == "[]" and "invoice_date" in job["filing_data"]
+    assert client.delete(f"/api/reviews/{key}").is_success
+    assert client.post(f"/api/reviews/{key}/run").status_code == 404
+    assert client.delete(entities + "/" + entity).is_success
+    assert client.get(entities).json() == []

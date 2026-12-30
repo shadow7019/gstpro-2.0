@@ -2113,8 +2113,8 @@ async def generate_gstr1(request: GSTR1Request):
             ''', (request.fp,)) as cursor:
                 income_rows = await cursor.fetchall()
         
-        items = []
-        for row in income_rows:
+        items = list(request.items)
+        for row in ([] if items else income_rows):
             gst_calc = json.loads(row[7])
             client_state = row[5] or ""
             user_state = row[6] or "Karnataka"
@@ -2127,7 +2127,7 @@ async def generate_gstr1(request: GSTR1Request):
                 invoice_value=gst_calc.get('total_amount', 0),
                 place_of_supply=client_state,
                 reverse_charge=False,
-                invoice_type="B2B" if client_state != user_state else "B2C",
+                invoice_type="Unclassified",
                 rate=gst_calc.get('gst_rate', 18),
                 taxable_value=gst_calc.get('base_amount', 0),
                 cgst=gst_calc.get('cgst', 0),
@@ -2146,7 +2146,7 @@ async def generate_gstr1(request: GSTR1Request):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', (
                 return_id, "GSTR-1", request.gstin, request.fp, request.financial_year,
-                json.dumps([item.dict() for item in items]), "draft",
+                json.dumps([item.model_dump(mode="json") for item in items]), "draft",
                 datetime.utcnow().isoformat(), datetime.utcnow().isoformat()
             ))
             await db.commit()
@@ -3216,7 +3216,9 @@ async def create_entity(entity: BusinessEntity):
             async with db.execute('SELECT COUNT(*) FROM business_entities WHERE is_default = 1') as cursor:
                 count = (await cursor.fetchone())[0]
             
-            if count == 0:
+            if entity.is_default:
+                await db.execute("UPDATE business_entities SET is_default=0")
+            elif count == 0:
                 entity.is_default = True
             
             await db.execute('''
@@ -3232,6 +3234,8 @@ async def create_entity(entity: BusinessEntity):
             await db.commit()
         
         return {"message": "Entity created", "id": entity.id, "is_default": entity.is_default}
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "Duplicate entity or registration") from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -3980,6 +3984,48 @@ async def get_import_export_jobs(entity_id: str = None):
     except Exception as exc:
         logger.exception("Request failed")
         raise HTTPException(500, "Unable to process request") from exc
+
+
+class ReviewSchedule(BaseModel):
+    entity_id: str = Field(min_length=1)
+    gstin: str = Field(min_length=15, max_length=15)
+    return_type: str = Field(pattern="^GSTR-(1|3B|9)$")
+    financial_year: str = Field(pattern=r"^[0-9]{4}-[0-9]{2}$")
+    period: str = Field(pattern=r"^(ANNUAL|(0[1-9]|1[0-2])[0-9]{4})$")
+    cron_expression: str = Field(max_length=100)
+    timezone: str = "Asia/Kolkata"
+
+
+@api_router.post("/reviews")
+async def schedule_review(request: ReviewSchedule):
+    try:
+        return {"id": await filing_scheduler.create_schedule(request.model_dump())}
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(422, "Check entity, registration, period, cron and timezone") from exc
+
+
+@api_router.get("/reviews")
+async def reviews():
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        schedules = await db.execute_fetchall("SELECT * FROM filing_schedules ORDER BY rowid DESC")
+        jobs = await db.execute_fetchall("SELECT * FROM filing_jobs ORDER BY rowid DESC LIMIT 100")
+        return {"schedules": [dict(r) for r in schedules], "jobs": [dict(r) for r in jobs]}
+
+
+@api_router.post("/reviews/{key}/run")
+async def run_review(key: str):
+    try:
+        return {"id": await filing_scheduler.trigger_filing_now(key)}
+    except LookupError as exc:
+        raise HTTPException(404, "Active review not found") from exc
+
+
+@api_router.delete("/reviews/{key}")
+async def stop_review(key: str):
+    if not await filing_scheduler.delete_schedule(key):
+        raise HTTPException(404, "Active review not found")
+    return {"message": "Review stopped"}
 
 
 # Include the router in the main app
